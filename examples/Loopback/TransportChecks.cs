@@ -9,6 +9,8 @@ using KeelMatrix.IcapResMod;
 
 internal static class TransportChecks
 {
+    private static bool TestTrust => Environment.GetEnvironmentVariable("KEELMATRIX_CONSUMER_TEST_TRUST") == "1";
+
     internal static async Task RunAsync(CancellationToken token)
     {
         await CheckCancellationAsync(token);
@@ -16,10 +18,29 @@ internal static class TransportChecks
         using var authority = TlsCertificates.CreateAuthority();
         using var server = TlsCertificates.Issue(authority, server: true, IPAddress.Loopback);
         await CheckTlsAsync(server, SslProtocols.Tls12, expectedSuccess: false, token);
-        if (Environment.GetEnvironmentVariable("KEELMATRIX_CONSUMER_TEST_TRUST") != "1")
+        if (!TestTrust)
             return;
 
         using var root = X509CertificateLoader.LoadCertificate(authority.Export(X509ContentType.Cert));
+        await WithTemporaryTrustAsync(root, () => CheckTrustedAsync(root, authority, server, token), token);
+
+        Console.WriteLine("Checking that the synthetic peer is rejected after removing the test CA.");
+        await CheckTlsAsync(server, SslProtocols.Tls12, expectedSuccess: false, token);
+    }
+
+    internal static async Task CheckWindowsTls13Async(CancellationToken token)
+    {
+        if (!OperatingSystem.IsWindows() || !TestTrust)
+            throw new InvalidOperationException("The Windows TLS 1.3 check requires a disposable Windows host with trust testing enabled.");
+
+        using var authority = TlsCertificates.CreateAuthority();
+        using var server = TlsCertificates.Issue(authority, server: true, IPAddress.Loopback);
+        using var root = X509CertificateLoader.LoadCertificate(authority.Export(X509ContentType.Cert));
+        await WithTemporaryTrustAsync(root, () => CheckTlsAsync(server, SslProtocols.Tls13, expectedSuccess: true, token), token);
+    }
+
+    private static async Task WithTemporaryTrustAsync(X509Certificate2 root, Func<Task> check, CancellationToken token)
+    {
         if (OperatingSystem.IsMacOS())
         {
             // .NET also builds a basic X.509 chain on macOS. Install the root without a policy filter.
@@ -29,7 +50,7 @@ internal static class TransportChecks
             await File.WriteAllBytesAsync(certificateFile, root.RawData, token);
             Console.WriteLine("Installing the synthetic CA in the macOS system keychain.");
             await RunSecurityAsync("add-trusted-cert", "-d", "-r", "trustRoot", "-k", keychain, certificateFile);
-            try { await CheckTrustedAsync(root, authority, server, token); }
+            try { await check(); }
             finally { await RunSecurityAsync("delete-certificate", "-Z", root.GetCertHashString(HashAlgorithmName.SHA256), keychain); }
         }
         else
@@ -41,12 +62,9 @@ internal static class TransportChecks
             trust.Open(OpenFlags.ReadWrite);
             Console.WriteLine($"Installing the synthetic CA in the {location} root store.");
             trust.Add(root);
-            try { await CheckTrustedAsync(root, authority, server, token); }
+            try { await check(); }
             finally { trust.Remove(root); }
         }
-
-        Console.WriteLine("Checking that the synthetic peer is rejected after removing the test CA.");
-        await CheckTlsAsync(server, SslProtocols.Tls12, expectedSuccess: false, token);
     }
 
     private static async Task CheckCancellationAsync(CancellationToken token)
@@ -76,11 +94,9 @@ internal static class TransportChecks
 
         // macOS uses the default platform TLS provider. TLS 1.3 on .NET 10 is client-only
         // and requires host opt-in, so the managed loopback server cannot qualify it there.
-        if (OperatingSystem.IsLinux() || OperatingSystem.IsWindows())
-            await CheckTlsAsync(server, SslProtocols.Tls13, expectedSuccess: true, token);
-
         if (OperatingSystem.IsLinux())
         {
+            await CheckTlsAsync(server, SslProtocols.Tls13, expectedSuccess: true, token);
             using var expired = TlsCertificates.Issue(authority, server: true, IPAddress.Loopback, expired: true);
             using var wrongHost = TlsCertificates.Issue(authority, server: true, IPAddress.Parse("127.0.0.2"));
             using var client = TlsCertificates.Issue(authority, server: false, IPAddress.Loopback);

@@ -4,6 +4,13 @@ using System.Text;
 using KeelMatrix.IcapResMod;
 
 Environment.SetEnvironmentVariable("KEELMATRIX_NO_TELEMETRY", "1");
+if (args is ["--windows-tls13"])
+{
+    using var tlsTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+    await TransportChecks.CheckWindowsTls13Async(tlsTimeout.Token);
+    return;
+}
+
 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 using var listener = new TcpListener(IPAddress.Loopback, 0);
 listener.Start();
