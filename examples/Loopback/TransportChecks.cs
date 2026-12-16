@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -9,6 +10,8 @@ using KeelMatrix.IcapResMod;
 
 internal static class TransportChecks
 {
+    private static ReadOnlySpan<byte> OptionsResponse => "ICAP/1.0 200 OK\r\nMethods: RESPMOD\r\n\r\n"u8;
+
     internal static async Task RunAsync(CancellationToken token)
     {
         await CheckCancellationAsync(token);
@@ -20,6 +23,12 @@ internal static class TransportChecks
             return;
 
         using var root = X509CertificateLoader.LoadCertificate(authority.Export(X509ContentType.Cert));
+        if (OperatingSystem.IsWindows())
+        {
+            await CheckWindowsTlsAsync(root, server, token);
+            return;
+        }
+
         if (OperatingSystem.IsMacOS())
         {
             // .NET also builds a basic X.509 chain on macOS. Install the root without a policy filter.
@@ -34,12 +43,9 @@ internal static class TransportChecks
         }
         else
         {
-            // The Windows per-user store can open a native confirmation dialog. The disposable
-            // Windows runner has administrator access to its machine store.
-            StoreLocation location = OperatingSystem.IsWindows() ? StoreLocation.LocalMachine : StoreLocation.CurrentUser;
-            using var trust = new X509Store(StoreName.Root, location);
+            using var trust = new X509Store(StoreName.Root, StoreLocation.CurrentUser);
             trust.Open(OpenFlags.ReadWrite);
-            Console.WriteLine($"Installing the synthetic CA in the {location} root store.");
+            Console.WriteLine("Installing the synthetic CA in the CurrentUser root store.");
             trust.Add(root);
             try { await CheckTrustedAsync(root, authority, server, token); }
             finally { trust.Remove(root); }
@@ -47,6 +53,58 @@ internal static class TransportChecks
 
         Console.WriteLine("Checking that the synthetic peer is rejected after removing the test CA.");
         await CheckTlsAsync(server, SslProtocols.Tls12, expectedSuccess: false, token);
+    }
+
+    private static async Task CheckWindowsTlsAsync(X509Certificate2 root, X509Certificate2 server,
+        CancellationToken token)
+    {
+        Console.WriteLine($"[Windows TLS] {RuntimeInformation.OSDescription}, {RuntimeInformation.ProcessArchitecture}, " +
+            $"{RuntimeInformation.FrameworkDescription}, image {Environment.GetEnvironmentVariable("ImageOS")} " +
+            $"{Environment.GetEnvironmentVariable("ImageVersion")}, checkout {Environment.GetEnvironmentVariable("GITHUB_SHA")}.");
+
+        // The per-user store can open a confirmation dialog. This check runs on a disposable administrator's host.
+        using var trust = new X509Store(StoreName.Root, StoreLocation.LocalMachine);
+        trust.Open(OpenFlags.ReadWrite);
+        var failures = new List<Exception>();
+        Console.WriteLine("Installing the synthetic CA in the LocalMachine root store.");
+        trust.Add(root);
+        try
+        {
+            await ProbeAsync("trusted package TLS 1.2",
+                ct => CheckTlsAsync(server, SslProtocols.Tls12, expectedSuccess: true, ct));
+            foreach (bool allowResume in new[] { false, true })
+            {
+                await ProbeAsync($"trusted package TLS 1.3, AllowTlsResume={allowResume}",
+                    ct => CheckTlsAsync(server, SslProtocols.Tls13, expectedSuccess: true, ct, allowTlsResume: allowResume));
+                await ProbeAsync($"trusted SslStream TLS 1.3, AllowTlsResume={allowResume}",
+                    ct => CheckTlsAsync(server, SslProtocols.Tls13, expectedSuccess: true, ct,
+                        allowTlsResume: allowResume, useSslStreamClient: true));
+            }
+        }
+        finally { trust.Remove(root); }
+
+        await ProbeAsync("package TLS 1.2 rejection after removing the test CA",
+            ct => CheckTlsAsync(server, SslProtocols.Tls12, expectedSuccess: false, ct));
+        if (failures.Count > 0)
+            throw new AggregateException("Windows TLS checks failed.", failures);
+
+        async Task ProbeAsync(string description, Func<CancellationToken, Task> check)
+        {
+            token.ThrowIfCancellationRequested();
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(4));
+            Console.WriteLine($"[Windows TLS] Starting {description}.");
+            try
+            {
+                await check(timeout.Token);
+                Console.WriteLine($"[Windows TLS] Passed {description}.");
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested)
+            {
+                Console.Error.WriteLine($"[Windows TLS] Failed {description}: {ex.Message}");
+                failures.Add(new InvalidOperationException(description, ex));
+            }
+        }
     }
 
     private static async Task CheckCancellationAsync(CancellationToken token)
@@ -76,7 +134,7 @@ internal static class TransportChecks
 
         // macOS uses the default platform TLS provider. TLS 1.3 on .NET 10 is client-only
         // and requires host opt-in, so the managed loopback server cannot qualify it there.
-        if (OperatingSystem.IsLinux() || OperatingSystem.IsWindows())
+        if (OperatingSystem.IsLinux())
             await CheckTlsAsync(server, SslProtocols.Tls13, expectedSuccess: true, token);
 
         if (OperatingSystem.IsLinux())
@@ -95,7 +153,8 @@ internal static class TransportChecks
 
     private static async Task CheckTlsAsync(X509Certificate2 certificate, SslProtocols protocol,
         bool expectedSuccess, CancellationToken token, X509Certificate2? clientRoot = null,
-        X509Certificate2? client = null, string? expectedCertificateError = null)
+        X509Certificate2? client = null, string? expectedCertificateError = null, bool allowTlsResume = false,
+        bool useSslStreamClient = false)
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -105,7 +164,7 @@ internal static class TransportChecks
         {
             ServerCertificate = certificate,
             EnabledSslProtocols = protocol,
-            AllowTlsResume = false,
+            AllowTlsResume = allowTlsResume,
             ClientCertificateRequired = clientRoot is not null
         };
         if (clientRoot is not null)
@@ -120,7 +179,7 @@ internal static class TransportChecks
         }
 
         bool missingClient = clientRoot is not null && client is null;
-        Task query = CheckClientAsync();
+        Task query = useSslStreamClient ? CheckSslStreamClientAsync() : CheckClientAsync();
         Task<bool> peer = ServeOptionsAsync();
         try { await Task.WhenAll(query, peer); }
         catch
@@ -136,6 +195,26 @@ internal static class TransportChecks
 
         Console.WriteLine($"ICAPS {protocol}: {(expectedSuccess ? "accepted" : "rejected")} synthetic peer" +
             (clientRoot is null ? "." : " with client authentication required."));
+
+        async Task CheckSslStreamClientAsync()
+        {
+            using var connection = new TcpClient();
+            await connection.ConnectAsync(endpoint.Host, endpoint.Port, token);
+            await using var tls = new SslStream(connection.GetStream());
+            await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+            {
+                TargetHost = endpoint.Host,
+                EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
+            }, token);
+            if (tls.SslProtocol != protocol)
+                throw new InvalidOperationException("Unexpected TLS protocol on the SslStream client.");
+
+            await tls.WriteAsync("OPTIONS * ICAP/1.0\r\n\r\n"u8.ToArray(), token);
+            byte[] reply = new byte[OptionsResponse.Length];
+            await tls.ReadExactlyAsync(reply, token);
+            if (!reply.AsSpan().SequenceEqual(OptionsResponse))
+                throw new InvalidOperationException("Unexpected OPTIONS response on the SslStream client.");
+        }
 
         async Task CheckClientAsync()
         {
@@ -190,7 +269,7 @@ internal static class TransportChecks
                     matched = octet[0] == "\r\n\r\n"u8[matched] ? matched + 1 : octet[0] == '\r' ? 1 : 0;
                     if (matched == 4)
                     {
-                        await tls.WriteAsync("ICAP/1.0 200 OK\r\nMethods: RESPMOD\r\n\r\n"u8.ToArray(), token);
+                        await tls.WriteAsync(OptionsResponse.ToArray(), token);
                         return true;
                     }
                 }
