@@ -38,7 +38,7 @@ internal static class TlsCertificates
         var purposes = new OidCollection { new Oid(server ? "1.3.6.1.5.5.7.3.1" : "1.3.6.1.5.5.7.3.2") };
         request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(purposes, false));
         if (issuerUrl is not null)
-            request.CertificateExtensions.Add(new X509AuthorityInformationAccessExtension([issuerUrl], [issuerUrl]));
+            request.CertificateExtensions.Add(new X509AuthorityInformationAccessExtension(null, [issuerUrl]));
         if (server)
         {
             var names = new SubjectAlternativeNameBuilder();

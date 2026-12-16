@@ -1,7 +1,9 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -115,6 +117,7 @@ internal static class TransportChecks
         using var issuerService = new TcpListener(IPAddress.Loopback, 0);
         issuerService.Start();
         // An issuer service that never replies would stall a chain builder that tries to fetch.
+        // Advertise only an issuer URL so Schannel server-side OCSP does not contact this listener.
         string issuerUrl = $"http://{issuerService.LocalEndpoint}/issuer.cer";
         using var intermediate = TlsCertificates.IssueIntermediate(authority);
         using var leaf = TlsCertificates.Issue(intermediate, server: true, IPAddress.Loopback, issuerUrl: issuerUrl);
@@ -124,7 +127,7 @@ internal static class TransportChecks
             throw new InvalidOperationException("The fresh TLS fixture already has its issuer.");
 
         await CheckTlsAsync(leaf, SslProtocols.Tls12, expectedSuccess: false, token, serverContext: leafOnly);
-        CheckNoIssuerConnection();
+        CheckNoIssuerConnection("missing intermediate");
 
         if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
         {
@@ -133,13 +136,18 @@ internal static class TransportChecks
             store.Add(publicIntermediate);
             try
             {
+                // The preceding partial chain can be cached even after the issuer is in the user store.
+                if (OperatingSystem.IsWindows() && !CertResyncCertificateChainEngine(IntPtr.Zero))
+                    throw new Win32Exception(Marshal.GetLastPInvokeError(), "Could not refresh the Windows current-user chain engine.");
                 using var chain = new X509Chain();
                 chain.ChainPolicy.DisableCertificateDownloads = true;
                 chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
                 if (!chain.Build(leaf))
-                    throw new InvalidOperationException("The TLS fixture could not use the locally installed issuer.");
+                    throw new InvalidOperationException($"The TLS fixture could not use the issuer in {store.Location}/{store.Name}. " +
+                        $"Chain elements: {chain.ChainElements.Count}. Status: {string.Join(", ", chain.ChainStatus.Select(status => status.Status))}.");
                 await CheckTlsAsync(leaf, SslProtocols.Tls12, expectedSuccess: true, token, serverContext: leafOnly);
-                CheckNoIssuerConnection();
+                CheckNoIssuerConnection("local intermediate");
+                Console.WriteLine($"Checked TLS with an intermediate in {store.Location}/{store.Name}.");
             }
             finally { store.Remove(publicIntermediate); }
         }
@@ -155,7 +163,7 @@ internal static class TransportChecks
                     certificate.RawDataMemory.Span.SequenceEqual(publicSuppliedIntermediate.RawDataMemory.Span)))
                 throw new InvalidOperationException("The complete TLS fixture lacks the configured intermediate.");
             await CheckTlsAsync(suppliedLeaf, SslProtocols.Tls12, expectedSuccess: true, token, serverContext: complete);
-            CheckNoIssuerConnection();
+            CheckNoIssuerConnection("server-supplied intermediate");
         }
         finally
         {
@@ -173,12 +181,17 @@ internal static class TransportChecks
         }
         Console.WriteLine("Checked TLS issuer availability with a fresh missing chain and a complete chain, without issuer connections.");
 
-        void CheckNoIssuerConnection()
+        void CheckNoIssuerConnection(string issuerCase)
         {
             if (issuerService.Pending())
-                throw new InvalidOperationException("TLS opened an unexpected connection to the synthetic certificate service.");
+                throw new InvalidOperationException($"TLS opened an unexpected issuer connection in the {issuerCase} case.");
         }
     }
+
+    [DllImport("crypt32.dll", ExactSpelling = true, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CertResyncCertificateChainEngine(IntPtr chainEngine);
 
     private static async Task CheckTlsAsync(X509Certificate2 certificate, SslProtocols protocol,
         bool expectedSuccess, CancellationToken token, X509Certificate2? clientRoot = null,
