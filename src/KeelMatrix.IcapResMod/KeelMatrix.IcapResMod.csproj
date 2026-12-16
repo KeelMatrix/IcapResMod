@@ -28,7 +28,6 @@
     <PackageReference Include="KeelMatrix.Telemetry" Version="[0.1.1]" />
     <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="3.3.4" PrivateAssets="all" />
     <InternalsVisibleTo Include="KeelMatrix.IcapResMod.Tests" />
-    <AdditionalFiles Include="PublicAPI.Shipped.txt;PublicAPI.Unshipped.txt" />
     <None Include="../../icon.png" Condition="Exists('../../icon.png')" Pack="true" PackagePath="/" />
     <None Update="README.md" Pack="true" PackagePath="/" />
     <None Include="../../LICENSE;../../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/" />
