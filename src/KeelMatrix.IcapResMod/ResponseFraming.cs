@@ -123,7 +123,7 @@ internal sealed class ResponseFraming(WireReader reader, IcapProtocolLimits limi
     }
 
     internal async ValueTask<(IcapHeaders Trailers, long Total)> ReadChunksAsync(
-        Stream? destination, long maximum, CancellationToken token)
+        Stream? destination, long maximum, CancellationToken token, long? expectedLength = null)
     {
         reader.Stage = IcapExchangeStage.ReadBody;
         long total = 0;
@@ -137,6 +137,9 @@ internal sealed class ResponseFraming(WireReader reader, IcapProtocolLimits limi
                 break;
             if (size > maximum - total)
                 throw reader.Fail(IcapFailureKind.Limit);
+
+            if (expectedLength is long expected && size > expected - total)
+                throw reader.Fail();
 
             long remaining = size;
             while (remaining != 0)

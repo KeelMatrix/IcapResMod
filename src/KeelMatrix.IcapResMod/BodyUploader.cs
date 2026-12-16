@@ -37,7 +37,7 @@ internal sealed class BodyUploader(Stream input, Stream connection, long? knownL
             {
                 progress.CountsMayBeLowerBounds = true;
                 if (ex is OperationCanceledException cancelled && token.IsCancellationRequested &&
-                    (cancelled.CancellationToken == token || !cancelled.CancellationToken.CanBeCanceled))
+                    cancelled.CancellationToken == token)
                     throw;
                 throw new ExchangeFault(IcapFailureKind.Input, stage, ex);
             }

@@ -48,6 +48,8 @@ public sealed class TlsTests
         X509Certificate2? acceptedClientRoot, bool expectedSuccess)
     {
         using var peer = new LoopbackPeer();
+        bool missingClient = acceptedClientRoot is not null && clientCertificate is null;
+        bool serverRejected = false;
         Task server = peer.ServeAsync(async (transport, token) =>
         {
             using var tls = new SslStream(transport, leaveInnerStreamOpen: true);
@@ -59,6 +61,8 @@ public sealed class TlsTests
             };
             if (acceptedClientRoot is not null)
             {
+                options.RemoteCertificateValidationCallback = (_, certificate, _, errors) =>
+                    certificate is not null && errors == SslPolicyErrors.None;
                 options.CertificateChainPolicy = new X509ChainPolicy
                 {
                     TrustMode = X509ChainTrustMode.CustomRootTrust,
@@ -78,7 +82,7 @@ public sealed class TlsTests
             }
             catch (Exception ex) when (!expectedSuccess && ex is AuthenticationException or IOException)
             {
-                // Both peers can observe the expected handshake termination.
+                serverRejected = ex is AuthenticationException;
             }
         });
         var endpoint = new UriBuilder(peer.Uri) { Scheme = "icaps" }.Uri;
@@ -91,10 +95,21 @@ public sealed class TlsTests
         else
         {
             var failure = await Assert.ThrowsAsync<IcapExchangeException>(async () => await result);
-            Assert.Equal(IcapFailureKind.Tls, failure.Kind);
-            Assert.Equal(IcapExchangeStage.Tls, failure.Stage);
+            Assert.Null(failure.IcapStatusCode);
+            if (missingClient)
+            {
+                // A peer may close at the TLS layer after local authentication has returned.
+                Assert.Contains(failure.Kind, new[] { IcapFailureKind.Tls, IcapFailureKind.Transport, IcapFailureKind.Protocol });
+            }
+            else
+            {
+                Assert.Equal(IcapFailureKind.Tls, failure.Kind);
+                Assert.Equal(IcapExchangeStage.Tls, failure.Stage);
+            }
         }
         await server;
+        if (missingClient)
+            Assert.True(serverRejected);
     }
 
     private static X509Certificate2 CreateAuthority()

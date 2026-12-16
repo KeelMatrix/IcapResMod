@@ -72,7 +72,7 @@ public sealed partial class IcapResModClient
         Task first = await Task.WhenAny(response, upload).ConfigureAwait(false);
         if (first == upload && !upload.IsCompletedSuccessfully && !stopUpload.IsCancellationRequested)
         {
-            await stopResponse.CancelAsync().ConfigureAwait(false);
+            await ObserveAsync(stopResponse.CancelAsync()).ConfigureAwait(false);
             await ObserveAsync(response).ConfigureAwait(false);
             await upload.ConfigureAwait(false);
         }
@@ -84,7 +84,7 @@ public sealed partial class IcapResModClient
         }
         catch
         {
-            await stopUpload.CancelAsync().ConfigureAwait(false);
+            await ObserveAsync(stopUpload.CancelAsync()).ConfigureAwait(false);
             await ObserveAsync(upload).ConfigureAwait(false);
             throw;
         }
@@ -104,7 +104,14 @@ public sealed partial class IcapResModClient
         {
             ResponseHead head = await framing.ReadHeadAsync(stopResponse.Token).ConfigureAwait(false);
             FinalResponse accepted = ValidateFinal(head, allow204, framing);
-            await stopUpload.CancelAsync().ConfigureAwait(false);
+            try
+            {
+                await stopUpload.CancelAsync().ConfigureAwait(false);
+            }
+            catch (AggregateException ex)
+            {
+                throw new ExchangeFault(IcapFailureKind.Input, IcapExchangeStage.SendBody, ex);
+            }
             return accepted;
         }
     }
@@ -149,7 +156,7 @@ public sealed partial class IcapResModClient
                 throw new ExchangeFault(IcapFailureKind.Limit, progress.Stage);
 
             long received;
-            (trailers, received) = await framing.ReadChunksAsync(destination, maximum, token).ConfigureAwait(false);
+            (trailers, received) = await framing.ReadChunksAsync(destination, maximum, token, contentLength).ConfigureAwait(false);
             if (contentLength.HasValue && received != contentLength.Value)
                 throw reader.Fail();
         }

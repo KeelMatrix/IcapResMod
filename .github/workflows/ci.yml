@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  workflow_dispatch:
+    inputs:
+      pre_icon:
+        description: Run diagnostic packaging before the release icon is present
+        type: boolean
+        default: false
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  KEELMATRIX_NO_TELEMETRY: "1"
+
+jobs:
+  validate:
+    name: Validation (${{ matrix.os }}, ${{ matrix.consumer }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04, macos-15]
+        consumer: [net10.0, net11.0]
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: |
+            10.0.404
+            10.0.x
+            11.0.x
+      - name: Build, test, and verify the package
+        shell: pwsh
+        env:
+          PRE_ICON: ${{ inputs.pre_icon }}
+          KEELMATRIX_TEST_TRUST: ${{ runner.os == 'Linux' && '1' || '0' }}
+        run: |
+          if ($env:PRE_ICON -eq 'true') {
+            ./scripts/validate.ps1 -PreIcon -ConsumerFramework ${{ matrix.consumer }}
+          } else {
+            ./scripts/validate.ps1 -ConsumerFramework ${{ matrix.consumer }}
+          }

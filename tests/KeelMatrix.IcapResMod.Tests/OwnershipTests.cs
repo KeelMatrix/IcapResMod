@@ -34,6 +34,43 @@ public sealed class OwnershipTests
     }
 
     [Fact]
+    public async Task FinalResponseInterruptsAnUploadWhenThePeerStopsReading()
+    {
+        using var peer = new LoopbackPeer();
+        using var input = new GeneratedInput();
+        using var output = new MemoryStream();
+        Task server = peer.ServeAsync(async (stream, token) =>
+        {
+            await LoopbackPeer.ReadBlockAsync(stream, token);
+            await LoopbackPeer.ReadBlockAsync(stream, token);
+            await input.Started.Task.WaitAsync(token);
+            long before;
+            do
+            {
+                before = input.Bytes;
+                await Task.Delay(50, token);
+            }
+            while (before != input.Bytes);
+            await LoopbackPeer.ReplyAsync(stream,
+                "ICAP/1.0 200 OK\r\nEncapsulated: res-body=0\r\n\r\n3\r\nEND\r\n0\r\n\r\n", token);
+            await input.Completed.Task.WaitAsync(token);
+        });
+
+        IcapResModResult result;
+        try
+        {
+            result = await new IcapResModClient(peer.Uri).AdaptAsync(
+                IcapResModRequest.ForBinaryContent(), input, output, peer.Token);
+        }
+        finally { input.Completed.TrySetResult(); }
+
+        Assert.Equal(IcapResModOutcome.Modified, result.Outcome);
+        Assert.Equal(input.Bytes, result.InputBytesConsumed);
+        Assert.Equal("END"u8.ToArray(), output.ToArray());
+        await server;
+    }
+
+    [Fact]
     public async Task CallerCancellationJoinsBlockedSourceAndRetainsOriginalToken()
     {
         using var peer = new LoopbackPeer();
@@ -177,6 +214,23 @@ public sealed class OwnershipTests
             await LoopbackPeer.ReadBlockAsync(stream, token);
             Assert.Equal(0, await stream.ReadAsync(new byte[1], token));
         });
+
+    private sealed class GeneratedInput : MemoryStream
+    {
+        private long bytes;
+        internal TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Completed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal long Bytes => Interlocked.Read(ref bytes);
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            buffer.Span.Fill(0x41);
+            Interlocked.Add(ref bytes, buffer.Length);
+            Started.TrySetResult();
+            return ValueTask.FromResult(buffer.Length);
+        }
+    }
 
     private sealed class BlockingInput : MemoryStream
     {
