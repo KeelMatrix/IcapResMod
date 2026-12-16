@@ -32,6 +32,14 @@ internal static class TlsCertificates
 
         using var signed = request.Create(authority, DateTimeOffset.UtcNow.AddDays(-3),
             DateTimeOffset.UtcNow.AddDays(expired ? -1 : 1), RandomNumberGenerator.GetBytes(16));
-        return signed.CopyWithPrivateKey(key);
+        if (!OperatingSystem.IsWindows())
+            return signed.CopyWithPrivateKey(key);
+
+        // Schannel needs a Windows key container. Disposing the loaded certificate releases it.
+        using var withKey = signed.CopyWithPrivateKey(key);
+        string password = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+        byte[] pfx = withKey.Export(X509ContentType.Pkcs12, password);
+        try { return X509CertificateLoader.LoadPkcs12(pfx, password, X509KeyStorageFlags.UserKeySet); }
+        finally { CryptographicOperations.ZeroMemory(pfx); }
     }
 }

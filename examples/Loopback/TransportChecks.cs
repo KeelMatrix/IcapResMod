@@ -22,13 +22,13 @@ internal static class TransportChecks
         using var root = X509CertificateLoader.LoadCertificate(authority.Export(X509ContentType.Cert));
         if (OperatingSystem.IsMacOS())
         {
-            // The disposable runner's trust-settings removal can prompt for interaction.
-            // Delete the exact certificate from its keychain and check TLS again before the VM is discarded.
+            // .NET also builds a basic X.509 chain on macOS. Install the root without a policy filter.
+            // Delete the exact certificate by hash to avoid an interactive trust-settings removal.
             const string keychain = "/Library/Keychains/System.keychain";
             const string certificateFile = "loopback-test-ca.cer";
             await File.WriteAllBytesAsync(certificateFile, root.RawData, token);
             Console.WriteLine("Installing the synthetic CA in the macOS system keychain.");
-            await RunSecurityAsync("add-trusted-cert", "-d", "-r", "trustRoot", "-p", "ssl", "-k", keychain, certificateFile);
+            await RunSecurityAsync("add-trusted-cert", "-d", "-r", "trustRoot", "-k", keychain, certificateFile);
             try { await CheckTrustedAsync(root, authority, server, token); }
             finally { await RunSecurityAsync("delete-certificate", "-Z", root.GetCertHashString(HashAlgorithmName.SHA256), keychain); }
         }
@@ -84,8 +84,10 @@ internal static class TransportChecks
             using var expired = TlsCertificates.Issue(authority, server: true, IPAddress.Loopback, expired: true);
             using var wrongHost = TlsCertificates.Issue(authority, server: true, IPAddress.Parse("127.0.0.2"));
             using var client = TlsCertificates.Issue(authority, server: false, IPAddress.Loopback);
-            await CheckTlsAsync(expired, SslProtocols.Tls12, expectedSuccess: false, token);
-            await CheckTlsAsync(wrongHost, SslProtocols.Tls12, expectedSuccess: false, token);
+            await CheckTlsAsync(expired, SslProtocols.Tls12, expectedSuccess: false, token,
+                expectedCertificateError: nameof(X509ChainStatusFlags.NotTimeValid));
+            await CheckTlsAsync(wrongHost, SslProtocols.Tls12, expectedSuccess: false, token,
+                expectedCertificateError: nameof(SslPolicyErrors.RemoteCertificateNameMismatch));
             await CheckTlsAsync(server, SslProtocols.Tls12, expectedSuccess: false, token, clientRoot: root);
             await CheckTlsAsync(server, SslProtocols.Tls12, expectedSuccess: true, token, clientRoot: root, client: client);
         }
@@ -93,17 +95,17 @@ internal static class TransportChecks
 
     private static async Task CheckTlsAsync(X509Certificate2 certificate, SslProtocols protocol,
         bool expectedSuccess, CancellationToken token, X509Certificate2? clientRoot = null,
-        X509Certificate2? client = null)
+        X509Certificate2? client = null, string? expectedCertificateError = null)
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var endpoint = new Uri($"icaps://{listener.LocalEndpoint}/adapt");
         var consumer = new IcapResModClient(endpoint, new() { ClientCertificate = client });
-        Task<IcapServiceOptions> query = consumer.GetServiceOptionsAsync(token);
         var options = new SslServerAuthenticationOptions
         {
             ServerCertificate = certificate,
             EnabledSslProtocols = protocol,
+            AllowTlsResume = false,
             ClientCertificateRequired = clientRoot is not null
         };
         if (clientRoot is not null)
@@ -118,26 +120,55 @@ internal static class TransportChecks
         }
 
         bool missingClient = clientRoot is not null && client is null;
+        Task query = CheckClientAsync();
         Task<bool> peer = ServeOptionsAsync();
-        bool served;
-        try
+        try { await Task.WhenAll(query, peer); }
+        catch
         {
-            var result = await query;
-            if (!expectedSuccess || !result.Methods.Contains("RESPMOD"))
-                throw new InvalidOperationException("Unexpected ICAPS OPTIONS result.");
+            if (query.Exception is { } clientFailure)
+                Console.Error.WriteLine($"ICAPS {protocol} client failure: {clientFailure.InnerException}");
+            if (peer.Exception is { } serverFailure)
+                Console.Error.WriteLine($"ICAPS {protocol} server failure: {serverFailure.InnerException}");
+            throw;
         }
-        catch (IcapExchangeException ex) when (!expectedSuccess && ex.IcapStatusCode is null &&
-            (ex.Kind == IcapFailureKind.Tls || missingClient &&
-                ex.Kind is IcapFailureKind.Transport or IcapFailureKind.Protocol))
-        {
-            // A server can reject a missing client certificate after the client's handshake returns.
-        }
-        finally { served = await peer; }
-        if (served != expectedSuccess)
+        if (await peer != expectedSuccess)
             throw new InvalidOperationException("Unexpected ICAPS server result.");
 
         Console.WriteLine($"ICAPS {protocol}: {(expectedSuccess ? "accepted" : "rejected")} synthetic peer" +
             (clientRoot is null ? "." : " with client authentication required."));
+
+        async Task CheckClientAsync()
+        {
+            try
+            {
+                var result = await consumer.GetServiceOptionsAsync(token);
+                if (!expectedSuccess || !result.Methods.Contains("RESPMOD"))
+                    throw new InvalidOperationException("Unexpected ICAPS OPTIONS result.");
+            }
+            catch (IcapExchangeException ex) when (!expectedSuccess && ex.IcapStatusCode is null)
+            {
+                // A server can reject a missing client certificate after the client's handshake returns.
+                if (missingClient && ex.Kind is IcapFailureKind.Tls or IcapFailureKind.Transport or IcapFailureKind.Protocol)
+                    return;
+
+                if (ex.Kind == IcapFailureKind.Tls && ex.Stage == IcapExchangeStage.Tls &&
+                    ex.GetBaseException() is AuthenticationException certificateFailure)
+                {
+                    // SslStream reports the certificate status using enum names in its exception.
+                    string reason = certificateFailure.Message;
+                    bool rejectedForExpectedReason = expectedCertificateError is not null
+                        ? reason.Contains(expectedCertificateError, StringComparison.Ordinal)
+                        : reason.Contains(nameof(X509ChainStatusFlags.UntrustedRoot), StringComparison.Ordinal) ||
+                          reason.Contains(nameof(X509ChainStatusFlags.PartialChain), StringComparison.Ordinal);
+                    if (rejectedForExpectedReason)
+                    {
+                        Console.WriteLine($"ICAPS {protocol} client certificate validation: {reason}");
+                        return;
+                    }
+                }
+                throw;
+            }
+        }
 
         async Task<bool> ServeOptionsAsync()
         {
@@ -169,6 +200,7 @@ internal static class TransportChecks
             }
             catch (Exception ex) when (!expectedSuccess && ex is AuthenticationException or IOException)
             {
+                Console.WriteLine($"ICAPS {protocol} server ended the rejected exchange: {ex.Message}");
                 return false;
             }
         }

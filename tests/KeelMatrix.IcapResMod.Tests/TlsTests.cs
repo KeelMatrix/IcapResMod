@@ -105,6 +105,7 @@ public sealed class TlsTests
             {
                 Assert.Equal(IcapFailureKind.Tls, failure.Kind);
                 Assert.Equal(IcapExchangeStage.Tls, failure.Stage);
+                Assert.IsType<AuthenticationException>(failure.GetBaseException());
             }
         }
         await server;
