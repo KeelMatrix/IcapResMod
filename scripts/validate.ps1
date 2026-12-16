@@ -31,10 +31,6 @@ try {
     dotnet test $solution -c Release --no-build --no-restore
     dotnet run --project examples/Loopback -c Release --no-build --no-restore
 
-    $destination = if ($PreIcon) { 'artifacts/pre-icon' } else { 'artifacts/packages' }
-    $packParameters = if ($PreIcon) { @('-p:PackageIcon=') } else { @() }
-    dotnet pack $project -c Release --no-build --no-restore -o $destination @packParameters
-    & "$PSScriptRoot/Test-Package.ps1" -PackageDirectory $destination -Version $version -PreIcon:$PreIcon
-    & "$PSScriptRoot/Test-Consumer.ps1" -PackageDirectory $destination -Version $version -ConsumerFramework $ConsumerFramework
+    & "$PSScriptRoot/Pack-Checked.ps1" -Version $version -PreIcon:$PreIcon -ConsumerFramework $ConsumerFramework
 }
 finally { Pop-Location }
