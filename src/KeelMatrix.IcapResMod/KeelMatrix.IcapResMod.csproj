@@ -1,6 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
+    <PackageId>KeelMatrix.IcapResMod</PackageId>
+    <AssemblyName>KeelMatrix.IcapResMod</AssemblyName>
+    <RootNamespace>KeelMatrix.IcapResMod</RootNamespace>
     <IsPackable>true</IsPackable>
     <Version>0.1.0</Version>
     <AssemblyVersion>0.1.0.0</AssemblyVersion>
@@ -24,8 +27,9 @@
   <ItemGroup>
     <PackageReference Include="KeelMatrix.Telemetry" Version="[0.1.1]" />
     <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="3.3.4" PrivateAssets="all" />
+    <InternalsVisibleTo Include="KeelMatrix.IcapResMod.Tests" />
     <AdditionalFiles Include="PublicAPI.Shipped.txt;PublicAPI.Unshipped.txt" />
-    <None Include="../../icon.png" Pack="true" PackagePath="/" />
+    <None Include="../../icon.png" Condition="Exists('../../icon.png')" Pack="true" PackagePath="/" />
     <None Update="README.md" Pack="true" PackagePath="/" />
     <None Include="../../LICENSE;../../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/" />
   </ItemGroup>

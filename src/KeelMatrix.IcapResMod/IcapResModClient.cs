@@ -2,7 +2,6 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
-using System.Text;
 
 namespace KeelMatrix.IcapResMod;
 
@@ -11,10 +10,17 @@ public sealed partial class IcapResModClient
 {
     private readonly Endpoint endpoint;
     private readonly IcapResModClientOptions options;
+    private readonly Action completed;
 
     /// <summary>Validates the endpoint and options without connecting.</summary>
     public IcapResModClient(Uri endpoint, IcapResModClientOptions? options = null)
+        : this(endpoint, options, AdaptationTelemetry.Completed)
     {
+    }
+
+    internal IcapResModClient(Uri endpoint, IcapResModClientOptions? options, Action completed)
+    {
+        this.completed = completed;
         this.endpoint = new Endpoint(endpoint);
         this.options = options ?? new IcapResModClientOptions();
         this.options.Validate();

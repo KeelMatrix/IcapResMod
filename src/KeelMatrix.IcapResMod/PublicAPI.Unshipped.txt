@@ -1,1 +1,134 @@
 #nullable enable
+KeelMatrix.IcapResMod.IcapExchangeCanceledException
+KeelMatrix.IcapResMod.IcapExchangeCanceledException.AdaptedBodyBytesWritten.get -> long
+KeelMatrix.IcapResMod.IcapExchangeCanceledException.CountsMayBeLowerBounds.get -> bool
+KeelMatrix.IcapResMod.IcapExchangeCanceledException.IcapStatusCode.get -> int?
+KeelMatrix.IcapResMod.IcapExchangeCanceledException.InputBytesConsumed.get -> long
+KeelMatrix.IcapResMod.IcapExchangeCanceledException.Stage.get -> KeelMatrix.IcapResMod.IcapExchangeStage
+KeelMatrix.IcapResMod.IcapExchangeException
+KeelMatrix.IcapResMod.IcapExchangeException.AdaptedBodyBytesWritten.get -> long
+KeelMatrix.IcapResMod.IcapExchangeException.CountsMayBeLowerBounds.get -> bool
+KeelMatrix.IcapResMod.IcapExchangeException.IcapStatusCode.get -> int?
+KeelMatrix.IcapResMod.IcapExchangeException.InputBytesConsumed.get -> long
+KeelMatrix.IcapResMod.IcapExchangeException.Kind.get -> KeelMatrix.IcapResMod.IcapFailureKind
+KeelMatrix.IcapResMod.IcapExchangeException.Stage.get -> KeelMatrix.IcapResMod.IcapExchangeStage
+KeelMatrix.IcapResMod.IcapExchangeStage
+KeelMatrix.IcapResMod.IcapExchangeStage.Connect = 0 -> KeelMatrix.IcapResMod.IcapExchangeStage
+KeelMatrix.IcapResMod.IcapExchangeStage.ReadBody = 6 -> KeelMatrix.IcapResMod.IcapExchangeStage
+KeelMatrix.IcapResMod.IcapExchangeStage.ReadHeaders = 5 -> KeelMatrix.IcapResMod.IcapExchangeStage
+KeelMatrix.IcapResMod.IcapExchangeStage.SendBody = 4 -> KeelMatrix.IcapResMod.IcapExchangeStage
+KeelMatrix.IcapResMod.IcapExchangeStage.SendHeaders = 2 -> KeelMatrix.IcapResMod.IcapExchangeStage
+KeelMatrix.IcapResMod.IcapExchangeStage.SendPreview = 3 -> KeelMatrix.IcapResMod.IcapExchangeStage
+KeelMatrix.IcapResMod.IcapExchangeStage.Tls = 1 -> KeelMatrix.IcapResMod.IcapExchangeStage
+KeelMatrix.IcapResMod.IcapFailureKind
+KeelMatrix.IcapResMod.IcapFailureKind.Input = 6 -> KeelMatrix.IcapResMod.IcapFailureKind
+KeelMatrix.IcapResMod.IcapFailureKind.Limit = 5 -> KeelMatrix.IcapResMod.IcapFailureKind
+KeelMatrix.IcapResMod.IcapFailureKind.Output = 7 -> KeelMatrix.IcapResMod.IcapFailureKind
+KeelMatrix.IcapResMod.IcapFailureKind.Protocol = 0 -> KeelMatrix.IcapResMod.IcapFailureKind
+KeelMatrix.IcapResMod.IcapFailureKind.Server = 2 -> KeelMatrix.IcapResMod.IcapFailureKind
+KeelMatrix.IcapResMod.IcapFailureKind.Timeout = 8 -> KeelMatrix.IcapResMod.IcapFailureKind
+KeelMatrix.IcapResMod.IcapFailureKind.Tls = 4 -> KeelMatrix.IcapResMod.IcapFailureKind
+KeelMatrix.IcapResMod.IcapFailureKind.Transport = 3 -> KeelMatrix.IcapResMod.IcapFailureKind
+KeelMatrix.IcapResMod.IcapFailureKind.UnsupportedResponse = 1 -> KeelMatrix.IcapResMod.IcapFailureKind
+KeelMatrix.IcapResMod.IcapHeader
+KeelMatrix.IcapResMod.IcapHeader.IcapHeader() -> void
+KeelMatrix.IcapResMod.IcapHeader.IcapHeader(string! Name, string! Value) -> void
+KeelMatrix.IcapResMod.IcapHeader.Name.get -> string!
+KeelMatrix.IcapResMod.IcapHeader.Name.init -> void
+KeelMatrix.IcapResMod.IcapHeader.Value.get -> string!
+KeelMatrix.IcapResMod.IcapHeader.Value.init -> void
+KeelMatrix.IcapResMod.IcapHeaders
+KeelMatrix.IcapResMod.IcapHeaders.Count.get -> int
+KeelMatrix.IcapResMod.IcapHeaders.GetEnumerator() -> System.Collections.Generic.IEnumerator<KeelMatrix.IcapResMod.IcapHeader>!
+KeelMatrix.IcapResMod.IcapHeaders.GetValues(string! name) -> System.Collections.Generic.IEnumerable<string!>!
+KeelMatrix.IcapResMod.IcapHeaders.IcapHeaders(System.Collections.Generic.IEnumerable<KeelMatrix.IcapResMod.IcapHeader>! fields) -> void
+KeelMatrix.IcapResMod.IcapHeaders.this[int index].get -> KeelMatrix.IcapResMod.IcapHeader
+KeelMatrix.IcapResMod.IcapHttpRequest
+KeelMatrix.IcapResMod.IcapHttpRequest.Headers.get -> KeelMatrix.IcapResMod.IcapHeaders!
+KeelMatrix.IcapResMod.IcapHttpRequest.Headers.init -> void
+KeelMatrix.IcapResMod.IcapHttpRequest.IcapHttpRequest(string! Method, string! Target, string! Version, KeelMatrix.IcapResMod.IcapHeaders! Headers) -> void
+KeelMatrix.IcapResMod.IcapHttpRequest.Method.get -> string!
+KeelMatrix.IcapResMod.IcapHttpRequest.Method.init -> void
+KeelMatrix.IcapResMod.IcapHttpRequest.Target.get -> string!
+KeelMatrix.IcapResMod.IcapHttpRequest.Target.init -> void
+KeelMatrix.IcapResMod.IcapHttpRequest.Version.get -> string!
+KeelMatrix.IcapResMod.IcapHttpRequest.Version.init -> void
+KeelMatrix.IcapResMod.IcapHttpResponse
+KeelMatrix.IcapResMod.IcapHttpResponse.Headers.get -> KeelMatrix.IcapResMod.IcapHeaders!
+KeelMatrix.IcapResMod.IcapHttpResponse.Headers.init -> void
+KeelMatrix.IcapResMod.IcapHttpResponse.IcapHttpResponse(string! Version, int StatusCode, string! ReasonPhrase, KeelMatrix.IcapResMod.IcapHeaders! Headers) -> void
+KeelMatrix.IcapResMod.IcapHttpResponse.ReasonPhrase.get -> string!
+KeelMatrix.IcapResMod.IcapHttpResponse.ReasonPhrase.init -> void
+KeelMatrix.IcapResMod.IcapHttpResponse.StatusCode.get -> int
+KeelMatrix.IcapResMod.IcapHttpResponse.StatusCode.init -> void
+KeelMatrix.IcapResMod.IcapHttpResponse.Version.get -> string!
+KeelMatrix.IcapResMod.IcapHttpResponse.Version.init -> void
+KeelMatrix.IcapResMod.IcapProtocolLimits
+KeelMatrix.IcapResMod.IcapProtocolLimits.IcapProtocolLimits() -> void
+KeelMatrix.IcapResMod.IcapProtocolLimits.MaxChunkLineBytes.get -> int
+KeelMatrix.IcapResMod.IcapProtocolLimits.MaxChunkLineBytes.init -> void
+KeelMatrix.IcapResMod.IcapProtocolLimits.MaxHttpHeaderBytes.get -> int
+KeelMatrix.IcapResMod.IcapProtocolLimits.MaxHttpHeaderBytes.init -> void
+KeelMatrix.IcapResMod.IcapProtocolLimits.MaxHttpHeaderFields.get -> int
+KeelMatrix.IcapResMod.IcapProtocolLimits.MaxHttpHeaderFields.init -> void
+KeelMatrix.IcapResMod.IcapProtocolLimits.MaxIcapHeaderBytes.get -> int
+KeelMatrix.IcapResMod.IcapProtocolLimits.MaxIcapHeaderBytes.init -> void
+KeelMatrix.IcapResMod.IcapProtocolLimits.MaxIcapHeaderFields.get -> int
+KeelMatrix.IcapResMod.IcapProtocolLimits.MaxIcapHeaderFields.init -> void
+KeelMatrix.IcapResMod.IcapProtocolLimits.MaxLineBytes.get -> int
+KeelMatrix.IcapResMod.IcapProtocolLimits.MaxLineBytes.init -> void
+KeelMatrix.IcapResMod.IcapProtocolLimits.MaxTrailerBytes.get -> int
+KeelMatrix.IcapResMod.IcapProtocolLimits.MaxTrailerBytes.init -> void
+KeelMatrix.IcapResMod.IcapProtocolLimits.MaxTrailerFields.get -> int
+KeelMatrix.IcapResMod.IcapProtocolLimits.MaxTrailerFields.init -> void
+KeelMatrix.IcapResMod.IcapResModClient
+KeelMatrix.IcapResMod.IcapResModClient.AdaptAsync(KeelMatrix.IcapResMod.IcapResModRequest! request, System.IO.Stream! input, System.IO.Stream! adaptedDestination, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<KeelMatrix.IcapResMod.IcapResModResult!>!
+KeelMatrix.IcapResMod.IcapResModClient.GetServiceOptionsAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<KeelMatrix.IcapResMod.IcapServiceOptions!>!
+KeelMatrix.IcapResMod.IcapResModClient.IcapResModClient(System.Uri! endpoint, KeelMatrix.IcapResMod.IcapResModClientOptions? options = null) -> void
+KeelMatrix.IcapResMod.IcapResModClientOptions
+KeelMatrix.IcapResMod.IcapResModClientOptions.ClientCertificate.get -> System.Security.Cryptography.X509Certificates.X509Certificate2?
+KeelMatrix.IcapResMod.IcapResModClientOptions.ClientCertificate.init -> void
+KeelMatrix.IcapResMod.IcapResModClientOptions.ConnectTimeout.get -> System.TimeSpan
+KeelMatrix.IcapResMod.IcapResModClientOptions.ConnectTimeout.init -> void
+KeelMatrix.IcapResMod.IcapResModClientOptions.IcapResModClientOptions() -> void
+KeelMatrix.IcapResMod.IcapResModClientOptions.Limits.get -> KeelMatrix.IcapResMod.IcapProtocolLimits!
+KeelMatrix.IcapResMod.IcapResModClientOptions.Limits.init -> void
+KeelMatrix.IcapResMod.IcapResModClientOptions.MaxAdaptedBodyBytes.get -> long
+KeelMatrix.IcapResMod.IcapResModClientOptions.MaxAdaptedBodyBytes.init -> void
+KeelMatrix.IcapResMod.IcapResModClientOptions.MaxInputBytes.get -> long
+KeelMatrix.IcapResMod.IcapResModClientOptions.MaxInputBytes.init -> void
+KeelMatrix.IcapResMod.IcapResModClientOptions.OperationTimeout.get -> System.TimeSpan
+KeelMatrix.IcapResMod.IcapResModClientOptions.OperationTimeout.init -> void
+KeelMatrix.IcapResMod.IcapResModOutcome
+KeelMatrix.IcapResMod.IcapResModOutcome.Modified = 1 -> KeelMatrix.IcapResMod.IcapResModOutcome
+KeelMatrix.IcapResMod.IcapResModOutcome.NoModification = 0 -> KeelMatrix.IcapResMod.IcapResModOutcome
+KeelMatrix.IcapResMod.IcapResModRequest
+KeelMatrix.IcapResMod.IcapResModRequest.AllowNoModification.get -> bool
+KeelMatrix.IcapResMod.IcapResModRequest.AllowNoModification.init -> void
+KeelMatrix.IcapResMod.IcapResModRequest.ContentLength.get -> long?
+KeelMatrix.IcapResMod.IcapResModRequest.ContentLength.init -> void
+KeelMatrix.IcapResMod.IcapResModRequest.IcapHeaders.get -> KeelMatrix.IcapResMod.IcapHeaders!
+KeelMatrix.IcapResMod.IcapResModRequest.IcapHeaders.init -> void
+KeelMatrix.IcapResMod.IcapResModRequest.IcapResModRequest(KeelMatrix.IcapResMod.IcapHttpResponse! Response) -> void
+KeelMatrix.IcapResMod.IcapResModRequest.OriginalRequest.get -> KeelMatrix.IcapResMod.IcapHttpRequest?
+KeelMatrix.IcapResMod.IcapResModRequest.OriginalRequest.init -> void
+KeelMatrix.IcapResMod.IcapResModRequest.PreviewBytes.get -> int?
+KeelMatrix.IcapResMod.IcapResModRequest.PreviewBytes.init -> void
+KeelMatrix.IcapResMod.IcapResModRequest.Response.get -> KeelMatrix.IcapResMod.IcapHttpResponse!
+KeelMatrix.IcapResMod.IcapResModRequest.Response.init -> void
+KeelMatrix.IcapResMod.IcapResModResult
+KeelMatrix.IcapResMod.IcapResModResult.AdaptedBodyBytesWritten.get -> long
+KeelMatrix.IcapResMod.IcapResModResult.IcapHeaders.get -> KeelMatrix.IcapResMod.IcapHeaders!
+KeelMatrix.IcapResMod.IcapResModResult.IcapStatusCode.get -> int
+KeelMatrix.IcapResMod.IcapResModResult.InputBytesConsumed.get -> long
+KeelMatrix.IcapResMod.IcapResModResult.Outcome.get -> KeelMatrix.IcapResMod.IcapResModOutcome
+KeelMatrix.IcapResMod.IcapResModResult.Response.get -> KeelMatrix.IcapResMod.IcapHttpResponse?
+KeelMatrix.IcapResMod.IcapResModResult.Trailers.get -> KeelMatrix.IcapResMod.IcapHeaders!
+KeelMatrix.IcapResMod.IcapServiceOptions
+KeelMatrix.IcapResMod.IcapServiceOptions.AllowsNoModification.get -> bool
+KeelMatrix.IcapResMod.IcapServiceOptions.Headers.get -> KeelMatrix.IcapResMod.IcapHeaders!
+KeelMatrix.IcapResMod.IcapServiceOptions.ISTag.get -> string?
+KeelMatrix.IcapResMod.IcapServiceOptions.Methods.get -> System.Collections.Generic.IReadOnlyList<string!>!
+KeelMatrix.IcapResMod.IcapServiceOptions.Preview.get -> int?
+static KeelMatrix.IcapResMod.IcapHeaders.Empty.get -> KeelMatrix.IcapResMod.IcapHeaders!
+static KeelMatrix.IcapResMod.IcapResModRequest.ForBinaryContent(long? contentLength = null) -> KeelMatrix.IcapResMod.IcapResModRequest!

@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0": {
+      "KeelMatrix.Telemetry": {
+        "type": "Transitive",
+        "resolved": "0.1.1",
+        "contentHash": "Wn9Z9Y8TGY58DaNsCXMQeznjK1TrO8A0PbfDthS61RlN8xV6y4/apDE2EQwwF/DFbvey/KjI1J2xVYOFdcDN2Q=="
+      },
+      "keelmatrix.icapresmod": {
+        "type": "Project",
+        "dependencies": {
+          "KeelMatrix.Telemetry": "[0.1.1, 0.1.1]"
+        }
+      }
+    }
+  }
+}

@@ -5,7 +5,7 @@ namespace KeelMatrix.IcapResMod;
 internal sealed class WireReader(Stream stream, IcapProtocolLimits limits)
 {
     private readonly byte[] buffer = new byte[64 * 1024];
-    private readonly byte[] line = new byte[limits.MaxLineBytes + limits.MaxChunkLineBytes];
+    private readonly byte[] line = new byte[Math.Max(limits.MaxLineBytes, limits.MaxChunkLineBytes)];
     private int offset;
     private int end;
     internal IcapExchangeStage Stage { get; set; } = IcapExchangeStage.ReadHeaders;
@@ -42,10 +42,11 @@ internal sealed class WireReader(Stream stream, IcapProtocolLimits limits)
             throw Fail();
     }
 
-    internal async ValueTask<string> ReadLineAsync(int limit, int remainingBlockBytes, CancellationToken token)
+    internal async ValueTask<string> ReadLineAsync(int limit, int remainingBlockBytes, CancellationToken token, bool framedBlock = false)
     {
+        var blockFailure = framedBlock ? IcapFailureKind.Protocol : IcapFailureKind.Limit;
         if (remainingBlockBytes < 2)
-            throw Fail(IcapFailureKind.Limit);
+            throw Fail(blockFailure);
 
         int count = 0;
         while (true)
@@ -60,20 +61,22 @@ internal sealed class WireReader(Stream stream, IcapProtocolLimits limits)
 
             if (b == '\n')
                 throw Fail();
-            if (count == limit || count == remainingBlockBytes - 2)
+            if (count == remainingBlockBytes - 2)
+                throw Fail(blockFailure);
+            if (count == limit)
                 throw Fail(IcapFailureKind.Limit);
             line[count++] = b;
         }
     }
 
     internal async ValueTask<(IcapHeaders Headers, int Bytes)> ReadFieldsAsync(
-        int blockBytes, int maxFields, CancellationToken token)
+        int blockBytes, int maxFields, CancellationToken token, bool framedBlock = false)
     {
         var fields = new List<IcapHeader>();
         int bytes = 0;
         while (true)
         {
-            string field = await ReadLineAsync(limits.MaxLineBytes, blockBytes - bytes, token).ConfigureAwait(false);
+            string field = await ReadLineAsync(limits.MaxLineBytes, blockBytes - bytes, token, framedBlock).ConfigureAwait(false);
             bytes += field.Length + 2;
             if (field.Length == 0)
                 return (new IcapHeaders(fields), bytes);

@@ -1,8 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
-    <TargetFrameworks Condition="'$(ConsumerFramework)' == ''">net10.0</TargetFrameworks>
-    <TargetFrameworks Condition="'$(ConsumerFramework)' != ''">$(ConsumerFramework)</TargetFrameworks>
+    <TargetFramework>net10.0</TargetFramework>
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
   <ItemGroup>

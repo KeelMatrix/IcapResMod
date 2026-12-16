@@ -32,7 +32,7 @@ public sealed class IcapHeaders : IReadOnlyList<IcapHeader>
     public IEnumerable<string> GetValues(string name)
     {
         ArgumentException.ThrowIfNullOrEmpty(name);
-        return fields.Where(field => field.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+        return fields.Where(field => string.Equals(field.Name, name, StringComparison.OrdinalIgnoreCase))
                      .Select(field => field.Value);
     }
 
