@@ -6,7 +6,7 @@ Use .NET SDK 10.0.404 for the solution. Set `KEELMATRIX_NO_TELEMETRY=1` before d
 pwsh -NoProfile -File scripts/validate.ps1
 ```
 
-The validation restores locked dependencies with auditing, builds Release, checks code formatting, tests synthetic ICAP exchanges, packs both intended archives, runs the package-backed loopback example, and checks their exact contents and source commit. The isolated package consumer uses the new package and the public Telemetry dependency. To test the consumer on .NET 11, install a serviced .NET 11 SDK and pass `-ConsumerFramework net11.0`.
+The validation restores locked dependencies with auditing, builds Release, checks code formatting, tests synthetic ICAP exchanges, packs both intended archives, and checks their exact contents and source commit. It tests the release guards and runs the package-backed loopback example. The isolated package consumer uses the new package and the public Telemetry dependency. To test the consumer on .NET 11, install a serviced .NET 11 SDK and pass `-ConsumerFramework net11.0`.
 
 ## Run the package example
 
@@ -21,6 +21,10 @@ Use `artifacts/packages` after strict packaging. The consumer script creates an 
 
 Public pushes and pull requests run validation. Before the icon is present those runs produce diagnostic packages without an icon. Once it is present they use strict packaging. Manual diagnostic validation requires the pre-icon input, and the tag workflow requires strict packaging plus finalized installation instructions, a dated changelog entry and a matching tag and package version.
 
+Pre-tag verification and the tag workflow run the same release-state check through `scripts/validate.ps1 -ReleaseTag v0.1.0`. The first dated release entry uses a single `Added` section and describes the initial product. The check rejects common pre-release remediation wording. Review the final wording on the exact release commit.
+
 Trusted TLS consumer tests run on disposable Windows, Linux and macOS hosts using a synthetic CA. They cover TLS 1.2 on all three and TLS 1.3 on Windows and Linux. On Windows, each protocol runs in a separate process because a TLS 1.2 exchange can interfere with a later TLS 1.3 exchange in the same Schannel loopback process. Linux also tests hostname and expiry checks and mTLS. Set `KEELMATRIX_CONSUMER_TEST_TRUST=1` only inside a disposable host. The fixture temporarily installs the CA in the Windows machine root store, Linux user root store, or macOS system keychain. The TLS 1.2 check confirms that the client rejects the server's certificate before installation and after removal. The fixture logs client and server failures separately. The Windows fixture loads the synthetic server key into a temporary user key container for Schannel. The source-level Linux trust test uses `KEELMATRIX_TEST_TRUST=1`. All peers are on loopback.
+
+The trusted consumer checks a fresh missing intermediate, a complete peer chain, and the locally installed intermediate on Windows and Linux. The certificate advertises a loopback certificate-service endpoint that never replies. The fixture checks that TLS leaves this endpoint untouched. The source tests check cancellation and both deadlines during a pending TLS handshake.
 
 `Directory.Packages.props` contains the direct versions. The net8.0 package depends on the reviewed, NuGet.org-signed Telemetry 0.1.1 asset. Telemetry 0.1.2 also has no net8.0 NuGet dependencies. Its documented dependency update concerns the unused netstandard2.0 asset. The exact constraint preserves the reviewed runtime build and can produce a NuGet version conflict if the application references a different Telemetry version. Analyzer and test packages do not ship with the library.

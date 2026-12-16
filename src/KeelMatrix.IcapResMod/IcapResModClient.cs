@@ -1,6 +1,7 @@
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
 namespace KeelMatrix.IcapResMod;
@@ -32,6 +33,7 @@ public sealed partial class IcapResModClient
     }
 
     /// <summary>Performs an explicit OPTIONS exchange without caching or applying its results.</summary>
+    /// <remarks>The reply must declare its body layout. A complete optional body of up to 64 KiB is discarded.</remarks>
     public Task<IcapServiceOptions> GetServiceOptionsAsync(CancellationToken cancellationToken = default)
     {
         byte[] request = RequestFraming.Options(endpoint, options.Limits);
@@ -55,7 +57,7 @@ public sealed partial class IcapResModClient
                 previewSize = (int)size;
             }
 
-            if (framing.ReadOptionsLayout(head.Encapsulated))
+            if (framing.ReadOptionsLayout(head))
             {
                 progress.Stage = IcapExchangeStage.ReadBody;
                 await framing.ReadChunksAsync(null, 64 * 1024, token).ConfigureAwait(false);
@@ -120,10 +122,17 @@ public sealed partial class IcapResModClient
                 {
                     TargetHost = endpoint.Host,
                     EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
-                    ClientCertificates = options.ClientCertificate is { } certificate
-                        ? new X509CertificateCollection { certificate }
+                    AllowRenegotiation = false,
+                    CertificateChainPolicy = new X509ChainPolicy
+                    {
+                        DisableCertificateDownloads = true,
+                        RevocationMode = X509RevocationMode.NoCheck
+                    },
+                    ClientCertificateContext = options.ClientCertificate is { } certificate
+                        ? CreateClientCertificateContext(certificate)
                         : null
                 };
+                connect.Token.ThrowIfCancellationRequested();
                 await tls.AuthenticateAsClientAsync(authentication, connect.Token).ConfigureAwait(false);
                 return tls;
             }
@@ -134,12 +143,31 @@ public sealed partial class IcapResModClient
             }
         }
         catch (Exception ex) when (ex is SocketException or IOException or ObjectDisposedException
-                                  or AuthenticationException or OperationCanceledException)
+                                  or AuthenticationException or CryptographicException or OperationCanceledException)
         {
             var kind = connect.IsCancellationRequested ? IcapFailureKind.Timeout :
                 progress.Stage == IcapExchangeStage.Tls ? IcapFailureKind.Tls : IcapFailureKind.Transport;
             throw new ExchangeFault(kind, progress.Stage, ex);
         }
+    }
+
+    private SslStreamCertificateContext CreateClientCertificateContext(X509Certificate2 certificate)
+    {
+        // An expired credential context can cause SslStream to rebuild its chain with downloads enabled.
+        // Keep the leaf and available intermediates valid through the handshake window.
+        DateTime now = DateTime.UtcNow;
+        TimeSpan window = options.ConnectTimeout < options.OperationTimeout ? options.ConnectTimeout : options.OperationTimeout;
+        DateTime validThrough = now + window;
+        if (!certificate.HasPrivateKey || !IsValid(certificate))
+            throw new AuthenticationException("The ICAPS client certificate needs a private key and must be valid through TLS setup.");
+
+        var context = SslStreamCertificateContext.Create(certificate, additionalCertificates: null, offline: true);
+        if (context.IntermediateCertificates.Any(intermediate => !IsValid(intermediate)))
+            throw new AuthenticationException("The ICAPS client certificate chain must be valid through TLS setup.");
+        return context;
+
+        bool IsValid(X509Certificate2 item) =>
+            item.NotBefore.ToUniversalTime() <= now && item.NotAfter.ToUniversalTime() > validThrough;
     }
 
     private static async ValueTask WriteAsync(Stream stream, ReadOnlyMemory<byte> data, IcapExchangeStage stage,

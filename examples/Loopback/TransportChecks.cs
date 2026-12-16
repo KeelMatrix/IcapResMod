@@ -91,6 +91,7 @@ internal static class TransportChecks
         X509Certificate2 server, CancellationToken token)
     {
         await CheckTlsAsync(server, SslProtocols.Tls12, expectedSuccess: true, token);
+        await CheckIssuerAvailabilityAsync(authority, token);
 
         // macOS uses the default platform TLS provider. TLS 1.3 on .NET 10 is client-only
         // and requires host opt-in, so the managed loopback server cannot qualify it there.
@@ -109,9 +110,61 @@ internal static class TransportChecks
         }
     }
 
+    private static async Task CheckIssuerAvailabilityAsync(X509Certificate2 authority, CancellationToken token)
+    {
+        using var issuerService = new TcpListener(IPAddress.Loopback, 0);
+        issuerService.Start();
+        // An issuer service that never replies would stall a chain builder that tries to fetch.
+        string issuerUrl = $"http://{issuerService.LocalEndpoint}/issuer.cer";
+        using var intermediate = TlsCertificates.IssueIntermediate(authority);
+        using var leaf = TlsCertificates.Issue(intermediate, server: true, IPAddress.Loopback, issuerUrl: issuerUrl);
+        using var publicIntermediate = X509CertificateLoader.LoadCertificate(intermediate.RawData);
+        var leafOnly = SslStreamCertificateContext.Create(leaf, additionalCertificates: null, offline: true);
+        if (leafOnly.IntermediateCertificates.Count != 0)
+            throw new InvalidOperationException("The fresh TLS fixture already has its issuer.");
+
+        await CheckTlsAsync(leaf, SslProtocols.Tls12, expectedSuccess: false, token, serverContext: leafOnly);
+        CheckNoIssuerConnection();
+
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
+        {
+            using var store = new X509Store(StoreName.CertificateAuthority, StoreLocation.CurrentUser);
+            store.Open(OpenFlags.ReadWrite);
+            store.Add(publicIntermediate);
+            try
+            {
+                using var chain = new X509Chain();
+                chain.ChainPolicy.DisableCertificateDownloads = true;
+                chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+                if (!chain.Build(leaf))
+                    throw new InvalidOperationException("The TLS fixture could not use the locally installed issuer.");
+                await CheckTlsAsync(leaf, SslProtocols.Tls12, expectedSuccess: true, token, serverContext: leafOnly);
+                CheckNoIssuerConnection();
+            }
+            finally { store.Remove(publicIntermediate); }
+        }
+
+        using var suppliedIntermediate = TlsCertificates.IssueIntermediate(authority);
+        using var suppliedLeaf = TlsCertificates.Issue(suppliedIntermediate, server: true, IPAddress.Loopback, issuerUrl: issuerUrl);
+        using var publicSuppliedIntermediate = X509CertificateLoader.LoadCertificate(suppliedIntermediate.RawData);
+        var complete = SslStreamCertificateContext.Create(suppliedLeaf, [publicSuppliedIntermediate], offline: true);
+        if (complete.IntermediateCertificates.Count != 1)
+            throw new InvalidOperationException("The complete TLS fixture must send its intermediate.");
+        await CheckTlsAsync(suppliedLeaf, SslProtocols.Tls12, expectedSuccess: true, token, serverContext: complete);
+        CheckNoIssuerConnection();
+        Console.WriteLine("Checked TLS issuer availability with a fresh missing chain and a complete chain, without issuer connections.");
+
+        void CheckNoIssuerConnection()
+        {
+            if (issuerService.Pending())
+                throw new InvalidOperationException("TLS opened an unexpected connection to the synthetic certificate service.");
+        }
+    }
+
     private static async Task CheckTlsAsync(X509Certificate2 certificate, SslProtocols protocol,
         bool expectedSuccess, CancellationToken token, X509Certificate2? clientRoot = null,
-        X509Certificate2? client = null, string? expectedCertificateError = null)
+        X509Certificate2? client = null, string? expectedCertificateError = null,
+        SslStreamCertificateContext? serverContext = null)
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -119,7 +172,8 @@ internal static class TransportChecks
         var consumer = new IcapResModClient(endpoint, new() { ClientCertificate = client });
         var options = new SslServerAuthenticationOptions
         {
-            ServerCertificate = certificate,
+            ServerCertificate = serverContext is null ? certificate : null,
+            ServerCertificateContext = serverContext,
             EnabledSslProtocols = protocol,
             AllowTlsResume = false,
             ClientCertificateRequired = clientRoot is not null
@@ -129,6 +183,7 @@ internal static class TransportChecks
             options.CertificateChainPolicy = new X509ChainPolicy
             {
                 TrustMode = X509ChainTrustMode.CustomRootTrust,
+                DisableCertificateDownloads = true,
                 RevocationMode = X509RevocationMode.NoCheck
             };
             options.CertificateChainPolicy.CustomTrustStore.Add(clientRoot);
@@ -206,7 +261,7 @@ internal static class TransportChecks
                     matched = octet[0] == "\r\n\r\n"u8[matched] ? matched + 1 : octet[0] == '\r' ? 1 : 0;
                     if (matched == 4)
                     {
-                        await tls.WriteAsync("ICAP/1.0 200 OK\r\nMethods: RESPMOD\r\n\r\n"u8.ToArray(), token);
+                        await tls.WriteAsync("ICAP/1.0 200 OK\r\nMethods: RESPMOD\r\nEncapsulated: null-body=0\r\n\r\n"u8.ToArray(), token);
                         return true;
                     }
                 }

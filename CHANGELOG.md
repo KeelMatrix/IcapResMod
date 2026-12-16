@@ -6,10 +6,10 @@
 
 ### Added
 
-- Query service capabilities explicitly with ICAP OPTIONS.
+- Query service capabilities explicitly with ICAP OPTIONS, with validated framing and a 64 KiB cap on optional reply bodies.
 - Stream HTTP responses through ICAP RESPMOD with optional preview and 100 Continue handling.
 - Preserve header-only HTTP responses and validate declared response lengths against ICAP framing.
 - Receive typed ICAP 200 and 204 outcomes, adapted HTTP metadata, and dechunked output with separate trailers.
 - Stop uploads on early final replies and report a typed input failure with a lower-bound count if the pending input read throws.
-- Use bounded parsing, body ceilings, cancellation and deadlines over plain ICAP or certificate-validated ICAPS with optional mTLS.
+- Use bounded parsing, body ceilings, cancellation and deadlines over plain ICAP or ICAPS. ICAPS uses local platform trust and supports mTLS.
 - Signal activation and heartbeat eligibility through shared opt-out telemetry after successful adaptation.

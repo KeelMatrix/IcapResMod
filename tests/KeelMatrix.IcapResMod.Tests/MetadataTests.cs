@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace KeelMatrix.IcapResMod.Tests;
 
 public sealed class MetadataTests
@@ -40,18 +42,18 @@ public sealed class MetadataTests
     }
 
     [Theory]
-    [InlineData(2, 100, 100, 0, true)]
-    [InlineData(2, 100, 100, 0, false)]
     [InlineData(3, 100, 100, 0, true)]
-    [InlineData(3, 100, 100, 1, false)]
-    [InlineData(3, 180, 80, 0, true)]
-    [InlineData(3, 180, 80, 1, false)]
+    [InlineData(3, 100, 100, 0, false)]
+    [InlineData(4, 100, 100, 0, true)]
+    [InlineData(4, 100, 100, 1, false)]
+    [InlineData(4, 180, 80, 0, true)]
+    [InlineData(4, 180, 80, 1, false)]
     public async Task MetadataLimitAcceptsItsBoundary(int fields, int block, int line, int extra, bool valid)
     {
         using var peer = new LoopbackPeer();
-        const string start = "ICAP/1.0 200 OK\r\nMethods: RESPMOD\r\n";
+        const string start = "ICAP/1.0 200 OK\r\nMethods: RESPMOD\r\nEncapsulated: null-body=0\r\n";
         string body;
-        if (fields == 2)
+        if (fields == 3)
             body = valid ? "X: 1\r\n" : "X: 1\r\nY: 2\r\n";
         else if (line == 80)
             body = $"X: {new string('a', line - 3 + extra)}\r\n";
@@ -95,28 +97,77 @@ public sealed class MetadataTests
     }
 
     [Theory]
-    [InlineData(false, 0)]
-    [InlineData(true, 0)]
-    [InlineData(false, 1)]
-    [InlineData(true, 1)]
-    public async Task EndpointRequestLinesEnforceTheExactLimit(bool optionsExchange, int extra)
+    [InlineData("icap://SERVER.example", "icap://server.example", "/some%2Fpath?search=")]
+    [InlineData("icap://example.com:001344", "icap://example.com:1344", "?search=")]
+    [InlineData("icap://bücher.example", "icap://xn--bcher-kva.example", "/some%2Fpath?search=")]
+    [InlineData("icaps://bücher.example:443", "icaps://xn--bcher-kva.example:443", "/?search=")]
+    [InlineData("icap://ａｂ\u3002example", "icap://ab.example", "/?search=")]
+    [InlineData("icap://127.0.0.1", "icap://127.0.0.1", "/?search=")]
+    [InlineData("icap://[0000:0000:0000:0000:0000:0000:0000:0001]", "icap://[::1]", "/?search=")]
+    [InlineData("icap://[fe80:0:0:0:0:0:0:1%25link]", "icap://[fe80::1%25link]", "/?search=")]
+    [InlineData("icaps://[2001:0db8:0:0:0:0:0:0001]:443", "icaps://[2001:db8::1]:443", "/?search=")]
+    public async Task EndpointRequestLinesAndBlocksUseTheCompleteEncodedAuthority(string input, string normalized, string path)
     {
         const int limit = 128;
-        const string baseUri = "icap://localhost/path?search=";
-        var uri = new Uri(baseUri + new string('a', limit - baseUri.Length - "OPTIONS  ICAP/1.0".Length + extra));
+        string escaped = path[0] == '/' ? path : "/" + path;
+        string padding = new('a', limit - normalized.Length - escaped.Length - "OPTIONS  ICAP/1.0".Length);
+        var uri = new Uri(input + path + padding);
+        var over = new Uri(input + path + padding + "a");
+        string target = normalized + escaped + padding;
         var settings = new IcapResModClientOptions { Limits = new() { MaxLineBytes = limit } };
-        if (extra != 0)
+        Assert.Throws<ArgumentException>(() => new IcapResModClient(over, settings));
+        Assert.Throws<ArgumentException>(() => new IcapResModClient(over, new() { Limits = new() { MaxIcapHeaderBytes = limit + 4 } }));
+        _ = new IcapResModClient(uri, new() { Limits = new() { MaxIcapHeaderBytes = limit + 4 } });
+        var canceled = new CancellationToken(canceled: true);
+        var endpoint = new Endpoint(uri, settings.Limits);
+        string authority = normalized[(normalized.IndexOf("://", StringComparison.Ordinal) + 3)..];
+        var request = IcapResModRequest.ForBinaryContent(0);
+        using var output = new MemoryStream();
+        foreach (bool optionsExchange in new[] { true, false })
         {
-            Assert.Throws<ArgumentException>(() => new IcapResModClient(uri, settings));
-            return;
+            byte[] encoded = optionsExchange ? RequestFraming.Options(endpoint, settings.Limits) :
+                RequestFraming.Adapt(endpoint, request, settings).Icap;
+            string method = optionsExchange ? "OPTIONS" : "RESPMOD";
+            Assert.StartsWith($"{method} {target} ICAP/1.0\r\nHost: {authority}\r\n", Encoding.ASCII.GetString(encoded));
+
+            var exactBlock = new IcapResModClient(uri, new() { Limits = new() { MaxLineBytes = limit, MaxIcapHeaderBytes = encoded.Length } });
+            var shortBlock = new IcapResModClient(uri, new() { Limits = new() { MaxLineBytes = limit, MaxIcapHeaderBytes = encoded.Length - 1 } });
+            await Assert.ThrowsAsync<IcapExchangeCanceledException>(() => ExchangeAsync(exactBlock));
+            await Assert.ThrowsAsync<ArgumentException>(async () => await ExchangeAsync(shortBlock));
+
+            Task ExchangeAsync(IcapResModClient client) => optionsExchange ? client.GetServiceOptionsAsync(canceled) :
+                client.AdaptAsync(request, Stream.Null, output, canceled);
+        }
+    }
+
+    [Theory]
+    [InlineData("abcdefghijklmnopqrstuvwxyz.example", ":001344")]
+    [InlineData("bücher.example", "")]
+    [InlineData("scope", ":443")]
+    public void OversizedAuthoritiesAreRejectedWithoutProportionalCopies(string label, string port)
+    {
+        static string Service(string label, string port, int count)
+        {
+            string repeated = string.Join('.', Enumerable.Repeat(label, count));
+            return label == "scope" ? $"icap://[fe80::1%25{repeated}]{port}/path?q=value" :
+                $"icap://{repeated}{port}/path?q=value";
         }
 
-        var client = new IcapResModClient(uri, settings);
-        var canceled = new CancellationToken(canceled: true);
-        using var output = new MemoryStream();
-        Task exchange = optionsExchange ? client.GetServiceOptionsAsync(canceled) :
-            client.AdaptAsync(IcapResModRequest.ForBinaryContent(0), Stream.Null, output, canceled);
-        await Assert.ThrowsAsync<IcapExchangeCanceledException>(() => exchange);
+        var small = new Uri(Service(label, port, 32));
+        var large = new Uri(Service(label, port, 512));
+        var options = new IcapResModClientOptions { Limits = new() { MaxLineBytes = 128 } };
+        long baseline = MeasureRejection(small);
+        long allocated = MeasureRejection(large);
+        Assert.InRange(allocated, 0, baseline + 4096);
+
+        long MeasureRejection(Uri uri)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            var error = Assert.Throws<ArgumentException>(() => new IcapResModClient(uri, options));
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Contains("configured byte limits", error.Message, StringComparison.Ordinal);
+            return bytes;
+        }
     }
 
     [Fact]

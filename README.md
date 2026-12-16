@@ -35,6 +35,8 @@ if (result.Outcome == IcapResModOutcome.Modified)
 
 Supply the endpoint from trusted application configuration and provide two distinct streams. For example, `icaps://icap.example.net:11344/response-adaptation` selects a TLS service at an explicitly configured port. For a response carrying a body, a known content length starts at the current input position. HEAD, HTTP 204, HTTP 205 and HTTP 304 use header-only framing.
 
+For ICAPS, configure trusted roots locally and have the service send its intermediates. TLS certificate validation uses the platform trust store and disables issuer downloads and online revocation checks.
+
 Run the [loopback example](examples/Loopback/Program.cs) against the built package without an external ICAP service. Generate the diagnostic feed first as described in the [development guide](docs/development.md).
 
 ```powershell
@@ -53,7 +55,7 @@ Successful results report exact byte counts. An early final reply stops the uplo
 
 A returned HTTP 403 is a `Modified` result with service-supplied metadata. Apply your application's service policy before you use either response. The library does not classify content for you.
 
-Use `GetServiceOptionsAsync` to discover methods, preview capacity and ICAP 204 support. Set `PreviewBytes` to opt in, using at most 65,536 bytes. Use the [exchange guide](docs/exchanges.md) for length and preview boundaries, TLS, failure handling, and preserving the original input.
+Use `GetServiceOptionsAsync` to discover methods, preview capacity and ICAP 204 support. The service must explicitly declare the OPTIONS body layout. An optional body must be complete and at most 64 KiB. Set `PreviewBytes` to opt in, using at most 65,536 bytes. Use the [exchange guide](docs/exchanges.md) for length and preview boundaries, TLS, failure handling, and preserving the original input.
 
 ## Compatibility
 

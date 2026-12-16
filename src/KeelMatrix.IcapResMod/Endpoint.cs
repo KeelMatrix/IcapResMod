@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 
 namespace KeelMatrix.IcapResMod;
 
@@ -7,8 +8,7 @@ internal sealed class Endpoint
     internal Endpoint(Uri endpoint, IcapProtocolLimits limits)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
-        if (!endpoint.IsAbsoluteUri || endpoint.Scheme is not ("icap" or "icaps") ||
-            endpoint.HostNameType is not (UriHostNameType.Dns or UriHostNameType.IPv4 or UriHostNameType.IPv6))
+        if (!endpoint.IsAbsoluteUri || endpoint.Scheme is not ("icap" or "icaps"))
             throw Invalid();
 
         string original = endpoint.OriginalString;
@@ -27,26 +27,47 @@ internal sealed class Endpoint
             authority[^1] == ':')
             throw Invalid();
 
+        UriHostNameType hostType = endpoint.HostNameType;
+        if (hostType is not (UriHostNameType.Dns or UriHostNameType.IPv4 or UriHostNameType.IPv6))
+            throw Invalid();
         UseTls = endpoint.Scheme == "icaps";
-        Port = endpoint.Port;
-        if (Port == -1 && !UseTls)
-            Port = 1344;
+        int explicitPort = endpoint.Port;
+        Port = explicitPort == -1 && !UseTls ? 1344 : explicitPort;
         if (Port <= 0)
             throw Invalid();
-
-        Host = endpoint.IdnHost;
-        string hostField = endpoint.HostNameType == UriHostNameType.IPv6 ? $"[{Host}]" : Host;
-        Authority = endpoint.Port == -1 ? hostField : $"{hostField}:{Port.ToString(CultureInfo.InvariantCulture)}";
 
         // Uri may normalize escaped dot segments. Use the original escaped service identifier.
         ReadOnlySpan<char> path = original.AsSpan(authorityEnd);
         string separator = path.IsEmpty || path[0] != '/' ? "/" : "";
-        const int requestLineSyntaxLength = 17;
-        long lineLength = requestLineSyntaxLength + 3L + endpoint.Scheme.Length + Authority.Length +
-            separator.Length + path.Length;
-        if (lineLength > limits.MaxLineBytes || lineLength > limits.MaxIcapHeaderBytes - 4)
-            throw new ArgumentException("The ICAP service request line exceeds configured byte limits.", nameof(endpoint));
+        string portSuffix = explicitPort == -1 ? "" : ":" + Port.ToString(CultureInfo.InvariantCulture);
+        bool ipv6 = hostType == UriHostNameType.IPv6;
+        int hostBudget = Math.Min(limits.MaxLineBytes, limits.MaxIcapHeaderBytes - 4) -
+            RequestFraming.IcapRequestLineSyntaxBytes - endpoint.Scheme.Length - "://".Length -
+            portSuffix.Length - (ipv6 ? 2 : 0) - separator.Length - path.Length;
+        if (hostBudget <= 0)
+            throw Limit();
+
+        if (ipv6)
+        {
+            // IPv6 address text can compress. The scope suffix is copied by Uri without compression.
+            int scopeStart = authority.IndexOf('%');
+            if (scopeStart >= 0 && authority.IndexOf(']') - scopeStart >= hostBudget)
+                throw Limit();
+        }
+        else if (hostType == UriHostNameType.Dns)
+        {
+            int colon = authority.IndexOf(':');
+            RequireDnsHostRoom(colon < 0 ? authority : authority[..colon], hostBudget);
+        }
         ValidatePath(path);
+
+        // IdnHost can expand IDN labels. All remaining target components are already ASCII.
+        Host = endpoint.IdnHost;
+        if (!Ascii.IsValid(Host))
+            throw Invalid();
+        if (Host.Length > hostBudget)
+            throw Limit();
+        Authority = (ipv6 ? $"[{Host}]" : Host) + portSuffix;
         Target = $"{endpoint.Scheme}://{Authority}{separator}{path}";
     }
 
@@ -55,6 +76,25 @@ internal sealed class Endpoint
     internal string Authority { get; }
     internal string Target { get; }
     internal bool UseTls { get; }
+
+    private static void RequireDnsHostRoom(ReadOnlySpan<char> host, int remaining)
+    {
+        // Uri bounds each DNS label. ASCII labels retain their length. A non-ASCII label can
+        // shrink during normalization, but it still needs an octet as well as any separator.
+        while (!host.IsEmpty)
+        {
+            int dot = host.IndexOfAny(".\u3002\uff0e\uff61");
+            ReadOnlySpan<char> label = dot < 0 ? host : host[..dot];
+            remaining -= Ascii.IsValid(label) ? label.Length : 1;
+            if (dot < 0)
+                break;
+            if (--remaining < 0)
+                throw Limit();
+            host = host[(dot + 1)..];
+        }
+        if (remaining < 0)
+            throw Limit();
+    }
 
     private static void ValidatePath(ReadOnlySpan<char> path)
     {
@@ -79,4 +119,7 @@ internal sealed class Endpoint
 
     private static ArgumentException Invalid() =>
         new("Use an absolute ICAP or ICAPS endpoint with an escaped service path and a host. ICAPS requires an explicit port.", "endpoint");
+
+    private static ArgumentException Limit() =>
+        new("The ICAP service request line exceeds configured byte limits.", "endpoint");
 }

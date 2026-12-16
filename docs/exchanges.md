@@ -1,6 +1,10 @@
 # ICAP exchanges
 
-Configure a trusted absolute `icap://` or `icaps://` service URI. Plain ICAP defaults to port 1344. ICAPS needs an explicit port, permits TLS 1.2 or TLS 1.3 as supported by the platform, uses platform certificate and hostname validation, and can use a caller-owned `X509Certificate2` through `ClientCertificate`. Configure enterprise roots in the platform trust store.
+Configure a trusted absolute `icap://` or `icaps://` service URI. Plain ICAP defaults to port 1344. The line limit applies to the full encoded request line, including the normalized authority and original escaped service path and query. The ICAP header block limit also includes the fields and terminating CRLF.
+
+ICAPS needs an explicit port and permits TLS 1.2 or TLS 1.3 as supported by the platform. The platform validates the certificate chain, validity dates and hostname. Configure enterprise roots in the platform trust store. The service should supply its intermediates. The platform can also use issuers available locally. TLS disables issuer downloads and online revocation checks.
+
+For mTLS, set `ClientCertificate` to a caller-owned `X509Certificate2` with its private key. Make any client intermediates available locally. The client identity and available intermediates must remain valid through the configured handshake window. Use client authentication in the initial handshake. TLS 1.2 renegotiation is disabled.
 
 The client takes its settings at construction and supports concurrent independent calls. Every call opens a fresh connection. It neither redirects nor uses encapsulated request metadata to connect to any other host.
 
@@ -11,6 +15,8 @@ Pass `IcapHttpResponse` and optionally `IcapHttpRequest` to describe the origina
 The client rejects caller-supplied framing and hop-by-hop HTTP fields, invalid tokens, and prohibited controls before connecting.
 
 Set `PreviewBytes` to a value from 0 through 65,536, or leave it null for no preview. Explicit OPTIONS reports the service capabilities. It neither changes the client nor negotiates preview automatically. Set `AllowNoModification` to false to reject ICAP 204 outside the preview decision. During the preview decision ICAP 204 is always allowed. Known length ends without probing the next byte. At an exact preview boundary with unknown length, the client waits for a server decision before reading more.
+
+A successful OPTIONS reply includes one `Encapsulated` declaration with `null-body=0` or `opt-body=0`. If the service supplies `Opt-Body-Type`, it must be one token and accompany `opt-body=0`. The client discards a complete chunked OPTIONS body up to 64 KiB before returning capabilities.
 
 ICAP 200 can contain a body without returned HTTP metadata. The library returns that metadata as null when absent. The destination receives dechunked bytes without decompression. Trailers are separate from ICAP and HTTP fields. Services can send explanatory HTTP responses such as HTTP 403 with an adapted body.
 
@@ -23,7 +29,7 @@ Discard or repair partial output after any failure. A typed `IcapExchangeExcepti
 | Failure | What to check |
 | --- | --- |
 | `Transport` at `Connect` | Confirm the configured host and port and verify the service is listening. |
-| `Tls` | Check that the certificate covers the configured host, is in date, and chains to a trusted root. For mTLS, check the configured client certificate. Keep certificate verification enabled. |
+| `Tls` | Check the configured hostname, certificate dates, supplied intermediates and local trust store. For mTLS, also check the client's private key and locally available intermediates. |
 | `Timeout` | Use `Stage` to distinguish connect or TLS setup from input, response and destination work. Check service responsiveness and whether caller streams complete their reads and writes. |
 | `Server` or `UnsupportedResponse` | Check the numeric ICAP status and service configuration. Use OPTIONS to inspect advertised methods and preview support. Apply your application's failure policy. |
 | `Input` or `Output` | Check the corresponding caller stream and any declared input length. Retain or discard partial data according to your application's policy. Reopen or reconstruct the original data before retrying. |

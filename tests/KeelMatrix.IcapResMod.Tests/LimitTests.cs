@@ -111,19 +111,31 @@ public sealed class LimitTests
     }
 
     [Theory]
-    [InlineData(65536, true)]
-    [InlineData(65537, false)]
-    public async Task OptionsBodyCapUsesDeclaredChunkSizes(int size, bool valid)
+    [InlineData(65536, 0, true)]
+    [InlineData(65537, 0, false)]
+    [InlineData(32768, 32768, true)]
+    [InlineData(32768, 32769, false)]
+    public async Task OptionsBodyCapUsesCumulativeDeclaredChunkSizes(int first, int second, bool valid)
     {
         using var peer = new LoopbackPeer();
         Task server = peer.ServeAsync(async (stream, token) =>
         {
             await LoopbackPeer.ReadBlockAsync(stream, token);
             await LoopbackPeer.ReplyAsync(stream,
-                FormattableString.Invariant($"ICAP/1.0 200 OK\r\nMethods: RESPMOD\r\nEncapsulated: opt-body=0\r\n\r\n{size:x}\r\n"),
+                "ICAP/1.0 200 OK\r\nMethods: RESPMOD\r\nEncapsulated: opt-body=0\r\n\r\n",
                 token);
+            await ReplyChunkAsync(first, valid || second != 0);
+            if (second != 0)
+                await ReplyChunkAsync(second, valid);
             if (valid)
-                await LoopbackPeer.ReplyAsync(stream, $"{new string('a', size)}\r\n0\r\n\r\n", token);
+                await LoopbackPeer.ReplyAsync(stream, "0\r\n\r\n", token);
+
+            async Task ReplyChunkAsync(int size, bool includePayload)
+            {
+                await LoopbackPeer.ReplyAsync(stream, FormattableString.Invariant($"{size:x}\r\n"), token);
+                if (includePayload)
+                    await LoopbackPeer.ReplyAsync(stream, $"{new string('a', size)}\r\n", token);
+            }
         });
         var result = new IcapResModClient(peer.Uri).GetServiceOptionsAsync(peer.Token);
         if (valid)

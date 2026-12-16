@@ -20,7 +20,9 @@ Use distinct caller-owned streams and a trusted service URI. ICAP 204 returns `N
 
 Successful results report exact byte counts. An early final reply stops the upload. If the pending input read throws, `IcapExchangeException` reports an `Input` failure and counts only completed reads. Caller cancellation and deadlines have their own results.
 
-Call `GetServiceOptionsAsync` to discover service capabilities. Set `PreviewBytes` explicitly when you want a preview. Use ICAPS for encrypted transport with platform certificate and hostname checks. The library ships a `net8.0` asset for RESPMOD. It does not supply scanner verdicts, retries, pooling, or ICAP 206.
+Call `GetServiceOptionsAsync` to discover service capabilities. The reply must declare its body layout and any optional body must be complete and at most 64 KiB. Set `PreviewBytes` explicitly when you want a preview.
+
+Use ICAPS for encrypted transport with platform certificate and hostname checks. Configure trusted roots locally and have the service send its intermediates. TLS disables issuer downloads and online revocation checks. The library ships a `net8.0` asset for RESPMOD. It does not supply scanner verdicts, retries, pooling, or ICAP 206.
 
 Set `KEELMATRIX_NO_TELEMETRY=1` before the first successful adaptation to disable shared telemetry delivery, including queued events. The shared client can store queue, installation and deduplication state locally.
 

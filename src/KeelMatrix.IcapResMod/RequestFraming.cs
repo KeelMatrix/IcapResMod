@@ -7,10 +7,16 @@ internal sealed record AdaptationRequest(byte[] Icap, byte[]? Request, byte[] Re
 
 internal static class RequestFraming
 {
+    private const string OptionsPrefix = "OPTIONS ";
+    private const string RespModPrefix = "RESPMOD ";
+    private const string IcapVersionSuffix = " ICAP/1.0";
+    internal static int IcapRequestLineSyntaxBytes =>
+        Math.Max(OptionsPrefix.Length, RespModPrefix.Length) + IcapVersionSuffix.Length;
+
     internal static byte[] Options(Endpoint endpoint, IcapProtocolLimits limits)
     {
         var block = new HeaderBlock(limits.MaxLineBytes, limits.MaxIcapHeaderBytes, limits.MaxIcapHeaderFields);
-        block.Add($"OPTIONS {endpoint.Target} ICAP/1.0");
+        block.Add(OptionsPrefix + endpoint.Target + IcapVersionSuffix);
         block.Add("Host: ", endpoint.Authority);
         block.Add("Encapsulated: null-body=0");
         return block.Encode();
@@ -75,7 +81,7 @@ internal static class RequestFraming
             sections = "req-hdr=0, " + sections;
 
         var icap = new HeaderBlock(limits.MaxLineBytes, limits.MaxIcapHeaderBytes, limits.MaxIcapHeaderFields);
-        icap.Add($"RESPMOD {endpoint.Target} ICAP/1.0");
+        icap.Add(RespModPrefix + endpoint.Target + IcapVersionSuffix);
         icap.Add("Host: ", endpoint.Authority);
         icap.Add("Encapsulated: ", sections);
         if (request.AllowNoModification)

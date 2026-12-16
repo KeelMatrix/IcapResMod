@@ -19,6 +19,7 @@ try {
 
     dotnet @arguments
     & "$PSScriptRoot/Test-Package.ps1" -PackageDirectory $destination -Version $Version -PreIcon:$PreIcon -Finalized:$Finalized
+    & "$PSScriptRoot/Test-ReleaseGuards.ps1" -PackageDirectory $destination -PackageVersion $Version -PreIcon:$PreIcon -Finalized:$Finalized
     & "$PSScriptRoot/Test-Consumer.ps1" -PackageDirectory $destination -Version $Version -ConsumerFramework $ConsumerFramework
 }
 finally { Pop-Location }

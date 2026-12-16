@@ -12,6 +12,8 @@ The latest released line receives best-effort security fixes.
 
 Use a trusted configured service URI. Plain ICAP is unencrypted. ICAPS permits TLS 1.2 or 1.3 as supported by the platform and checks the certificate and hostname. Use the platform trust store for enterprise roots. The caller owns any client certificate. The client does not downgrade to plaintext.
 
+TLS disables issuer downloads, online revocation checks and TLS 1.2 renegotiation. Have the service send its intermediates or make them available locally. For mTLS, provide a client certificate with its private key and make any required intermediates available locally.
+
 Protocol metadata has size and syntax limits. Malformed framing, unsupported responses, failed operations and reached limits are errors. An early final reply can still be followed by a local input failure. Use the exchange result to determine whether adaptation completed. Discard partial adapted output after failure. The caller applies the service's policy and decides whether to use either body. Exception messages are fixed, but retained inner exceptions can contain call site and platform details.
 
 Use the [recovery guide](docs/exchanges.md#ownership-and-recovery) to interpret failures and deadlines. See the [privacy policy](PRIVACY.md) for demand telemetry and opt-out settings.

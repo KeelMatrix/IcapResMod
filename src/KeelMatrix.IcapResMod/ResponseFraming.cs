@@ -48,16 +48,18 @@ internal sealed class ResponseFraming(WireReader reader, IcapProtocolLimits limi
         }
     }
 
-    internal bool ReadOptionsLayout(string? encapsulated)
+    internal bool ReadOptionsLayout(ResponseHead head)
     {
-        if (encapsulated is null)
-            return false;
-
-        var (name, offset) = Section(encapsulated);
-        if (offset != 0 || !(NameEquals(name, "opt-body") || NameEquals(name, "null-body")))
+        if (head.Encapsulated is null)
             throw reader.Fail();
 
-        return NameEquals(name, "opt-body");
+        var (name, offset) = Section(head.Encapsulated);
+        bool hasBody = NameEquals(name, "opt-body");
+        string? bodyType = Single(head.Fields, "Opt-Body-Type");
+        if (offset != 0 || (!hasBody && !NameEquals(name, "null-body")) ||
+            (bodyType is not null && (!hasBody || !WireSyntax.IsToken(bodyType))))
+            throw reader.Fail();
+        return hasBody;
     }
 
     internal (int? HeaderBytes, bool HasBody) ReadAdaptedLayout(string? encapsulated)

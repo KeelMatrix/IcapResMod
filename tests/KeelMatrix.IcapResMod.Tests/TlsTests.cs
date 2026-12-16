@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Net;
+using System.Net.Sockets;
 using System.Net.Security;
 using System.Security.Authentication;
 using System.Security.Cryptography;
@@ -15,6 +17,70 @@ public sealed class TlsTests
         using var authority = TlsCertificates.CreateAuthority();
         using var certificate = TlsCertificates.Issue(authority, server: true, IPAddress.Loopback);
         await ExchangeTlsAsync(certificate, null, null, expectedSuccess: false);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task PendingTlsHonorsCallerCancellationAndBothDeadlines(bool cancel, bool operationDeadline)
+    {
+        using var peer = new LoopbackPeer();
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(peer.Token);
+        // Keep the connection open without a ServerHello until the client stops waiting.
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var settings = new IcapResModClientOptions
+        {
+            ConnectTimeout = TimeSpan.FromSeconds(cancel || operationDeadline ? 5 : 1),
+            OperationTimeout = TimeSpan.FromSeconds(cancel || !operationDeadline ? 5 : 1)
+        };
+        var client = new IcapResModClient(new Uri($"icaps://{listener.LocalEndpoint}/adapt"), settings);
+        var elapsed = Stopwatch.StartNew();
+        var query = client.GetServiceOptionsAsync(caller.Token);
+        using var connection = await listener.AcceptTcpClientAsync(peer.Token);
+        byte[] header = new byte[5];
+        await connection.GetStream().ReadExactlyAsync(header, peer.Token);
+        Assert.Equal(22, header[0]); // TLS handshake record.
+        if (cancel)
+        {
+            await caller.CancelAsync();
+            var error = await Assert.ThrowsAsync<IcapExchangeCanceledException>(() => query);
+            Assert.Equal(IcapExchangeStage.Tls, error.Stage);
+            Assert.Equal(caller.Token, error.CancellationToken);
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<IcapExchangeException>(() => query);
+            Assert.Equal(IcapFailureKind.Timeout, error.Kind);
+            Assert.Equal(IcapExchangeStage.Tls, error.Stage);
+        }
+        Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(3));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UnusableClientCertificateFailsAtTlsBeforeIssuerLookup(bool expired)
+    {
+        using var issuerService = new TcpListener(IPAddress.Loopback, 0);
+        issuerService.Start();
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var authority = TlsCertificates.CreateAuthority();
+        using var identity = TlsCertificates.Issue(authority, server: false, IPAddress.Loopback,
+            expired: expired, issuerUrl: $"http://{issuerService.LocalEndpoint}/issuer.cer");
+        using var publicOnly = X509CertificateLoader.LoadCertificate(identity.RawData);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var client = new IcapResModClient(new Uri($"icaps://{listener.LocalEndpoint}/adapt"),
+            new() { ClientCertificate = expired ? identity : publicOnly });
+        var operation = client.GetServiceOptionsAsync(timeout.Token);
+        using var connection = await listener.AcceptTcpClientAsync(timeout.Token);
+        var error = await Assert.ThrowsAsync<IcapExchangeException>(() => operation);
+        Assert.Equal(IcapFailureKind.Tls, error.Kind);
+        Assert.Equal(IcapExchangeStage.Tls, error.Stage);
+        Assert.IsType<AuthenticationException>(error.InnerException);
+        Assert.False(issuerService.Pending());
     }
 
     [IsolatedTrustFact]
@@ -66,6 +132,7 @@ public sealed class TlsTests
                 options.CertificateChainPolicy = new X509ChainPolicy
                 {
                     TrustMode = X509ChainTrustMode.CustomRootTrust,
+                    DisableCertificateDownloads = true,
                     RevocationMode = X509RevocationMode.NoCheck
                 };
                 options.CertificateChainPolicy.CustomTrustStore.Add(acceptedClientRoot);

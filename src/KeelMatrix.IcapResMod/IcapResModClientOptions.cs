@@ -5,7 +5,7 @@ namespace KeelMatrix.IcapResMod;
 /// <summary>Limits for one exchange. Defaults are also the maximum permitted metadata limits.</summary>
 public sealed class IcapProtocolLimits
 {
-    /// <summary>Maximum ICAP status line, fields and CRLF terminator in bytes.</summary>
+    /// <summary>Maximum ICAP request or response header block in bytes, including its line, fields and CRLF terminator.</summary>
     public int MaxIcapHeaderBytes { get; init; } = 32 * 1024;
     /// <summary>Maximum ICAP fields.</summary>
     public int MaxIcapHeaderFields { get; init; } = 128;
@@ -53,6 +53,7 @@ public sealed class IcapResModClientOptions
     /// <summary>Maximum adapted body bytes, from 1 byte to 1 TiB. Defaults to 1 GiB.</summary>
     public long MaxAdaptedBodyBytes { get; init; } = 1L << 30;
     /// <summary>Optional caller-owned client certificate for ICAPS.</summary>
+    /// <remarks>Provide its private key and make any required intermediates available locally. TLS disables issuer downloads.</remarks>
     public X509Certificate2? ClientCertificate { get; init; }
     /// <summary>Metadata limits for requests and responses.</summary>
     public IcapProtocolLimits Limits { get; init; } = new();

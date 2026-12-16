@@ -1,9 +1,14 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string] $DiagnosticFeed)
+param(
+    [Parameter(Mandatory)][string] $PackageDirectory,
+    [Parameter(Mandatory)][string] $PackageVersion,
+    [switch] $PreIcon,
+    [switch] $Finalized
+)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
-$feed = (Resolve-Path -LiteralPath $DiagnosticFeed).Path
+$feed = (Resolve-Path -LiteralPath $PackageDirectory).Path
 $base = [IO.Path]::GetTempPath()
 $scratch = [IO.Directory]::CreateDirectory((Join-Path $base "icap-release-guards-$([guid]::NewGuid().ToString('N'))"))
 $version = '0.1.0'
@@ -42,7 +47,8 @@ try {
     $fixture = $scratch.FullName
     $testScripts = New-Item -ItemType Directory -Path (Join-Path $fixture 'scripts')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Test-ReleaseState.ps1'),
-        (Join-Path $PSScriptRoot 'Test-ReadmeInstall.ps1') -Destination $testScripts.FullName
+        (Join-Path $PSScriptRoot 'Test-ReadmeInstall.ps1'),
+        (Join-Path $PSScriptRoot 'validate.ps1') -Destination $testScripts.FullName
     $releaseGuard = Join-Path $testScripts.FullName 'Test-ReleaseState.ps1'
     $packageReadme = Join-Path $fixture "src/$id/README.md"
     New-Item -ItemType Directory -Path (Split-Path $packageReadme) -Force | Out-Null
@@ -63,6 +69,15 @@ try {
         @{ Name = 'malformed heading'; Changelog = $final.Replace($heading, "## [$version] - Jan 1") }
         @{ Name = 'empty notes'; Changelog = $final.Replace('- Added RESPMOD streaming.', '') }
         @{ Name = 'unpublished notes'; Changelog = $final.Replace('Added RESPMOD streaming.', 'Planned and unpublished.') }
+        @{ Name = 'wrong first-release category'; Changelog = $final.Replace('### Added', '### Fixed') }
+        @{ Name = 'missing first-release category'; Changelog = $final.Replace('### Added', '') }
+        @{ Name = 'code-indented first-release category'; Changelog = $final.Replace('### Added', '    ### Added') }
+        @{ Name = 'duplicate Added category'; Changelog = "$final`n`n### Added`n`n- More capabilities." }
+        @{ Name = 'second first-release category'; Changelog = "$final`n`n### cHaNgEd ###`n`n- Other behavior." }
+        @{ Name = 'nested first-release category'; Changelog = "$final`n`n#### Security`n`n- Other behavior." }
+        @{ Name = 'setext first-release category'; Changelog = "$final`n`nSecurity`n--------`n`n- Other behavior." }
+        @{ Name = 'HTML first-release category'; Changelog = "$final`n`n<h3>Security</h3>`n`n- Other behavior." }
+        @{ Name = 'matching substrings are allowed'; Changelog = "$final`n- Supports known lengths and name resolution."; Pass = $true }
         @{ Name = 'pending root install'; Root = $readme.Replace('## Install', '## Install (Pending)') }
         @{ Name = 'coming-soon packed install'; Packed = $readme.Replace('## Install', '## Installation (Coming Soon)') }
         @{ Name = 'prefix version'; Root = $readme.Replace($version, '0.1.01') }
@@ -77,16 +92,53 @@ try {
         Assert-Outcome $case.Name ([bool]$case.Pass) { & $releaseGuard -Tag ($case.Tag ?? "v$version") -Version $version }
     }
 
+    $changelog = Join-Path $fixture 'CHANGELOG.md'
+    Set-Content -LiteralPath (Join-Path $fixture 'README.md') $readme
+    Set-Content -LiteralPath $packageReadme $readme
+    foreach ($marker in 'now', 'no longer', 'previously', 'formerly', 'used to', 'fixed', 'fixes',
+            'corrected', 'resolved', 'addressed', 'this removes', 'this fixes', 'changed from') {
+        foreach ($form in $marker, $marker.ToUpperInvariant()) {
+            Set-Content -LiteralPath $changelog "$final`n- The service $form supports previews."
+            Assert-Outcome "first-release marker ($form)" $false { & $releaseGuard -Tag "v$version" -Version $version }
+        }
+    }
+
+    # The tag workflow calls this entry point. Mock only version evaluation and ensure the
+    # first-release failure reaches the caller before pack or even the strict icon check.
+    & {
+        function dotnet {
+            if ($args[0] -cne 'msbuild' -or ($args[-2..-1] -join '') -cne '-getProperty:PackageVersion') {
+                throw 'Unexpected dotnet command in release validation fixture.'
+            }
+            $version
+        }
+        $validate = Join-Path $testScripts.FullName 'validate.ps1'
+        foreach ($case in @(
+                @{ Notes = "$final`n- Support now includes previews."; Error = 'The first release entry must describe*' }
+                @{ Notes = $final; Error = 'A release-equivalent package requires*' })) {
+            Set-Content -LiteralPath $changelog $case.Notes
+            try { & $validate -ReleaseTag "v$version" }
+            catch {
+                if ($_.Exception.Message -cnotlike $case.Error) { throw }
+                "Checked release validation stops with $($_.Exception.Message)"
+                continue
+            }
+            throw 'Release validation should have stopped before building.'
+        }
+    }
+
     $guard = Join-Path $PSScriptRoot 'Test-Package.ps1'
     $pair = New-Item -ItemType Directory -Path (Join-Path $fixture 'pair')
-    $symbolFile = "$id.$version.snupkg"
-    Copy-Item -LiteralPath (Join-Path $feed "$id.$version.nupkg"),
+    $symbolFile = "$id.$PackageVersion.snupkg"
+    Copy-Item -LiteralPath (Join-Path $feed "$id.$PackageVersion.nupkg"),
         (Join-Path $feed $symbolFile) -Destination $pair.FullName
     $symbolPath = Join-Path $pair.FullName $symbolFile
-    Assert-Outcome 'coherent package and symbol pair' $true { & $guard -PackageDirectory $pair.FullName -Version $version -PreIcon }
+    Assert-Outcome 'coherent package and symbol pair' $true {
+        & $guard -PackageDirectory $pair.FullName -Version $PackageVersion -PreIcon:$PreIcon -Finalized:$Finalized
+    }
     foreach ($change in @(
             @{ From = "<id>$id</id>"; To = '<id>Another.Package</id>' }
-            @{ From = "<version>$version</version>"; To = '<version>0.1.1</version>' }
+            @{ From = "<version>$PackageVersion</version>"; To = '<version>999.0.0</version>' }
             @{ From = 'SymbolsPackage'; To = 'Dependency' }
             @{ From = 'type="git"'; To = 'type="other"' }
             @{ From = ' commit="[^"]+"'; To = '' })) {
@@ -97,7 +149,7 @@ try {
             [Text.Encoding]::UTF8.GetBytes(($text -replace $change.From, $change.To))
         }
         Assert-Outcome "mismatched symbol metadata ($($change.From))" $false {
-            & $guard -PackageDirectory $pair.FullName -Version $version -PreIcon
+            & $guard -PackageDirectory $pair.FullName -Version $PackageVersion -PreIcon:$PreIcon -Finalized:$Finalized
         }
     }
     Copy-Item -LiteralPath (Join-Path $feed $symbolFile) -Destination $symbolPath -Force
@@ -108,7 +160,7 @@ try {
         $Bytes
     }
     Assert-Outcome 'PDB changed without changing its recorded identity' $false {
-        & $guard -PackageDirectory $pair.FullName -Version $version -PreIcon
+        & $guard -PackageDirectory $pair.FullName -Version $PackageVersion -PreIcon:$PreIcon -Finalized:$Finalized
     }
 }
 finally {

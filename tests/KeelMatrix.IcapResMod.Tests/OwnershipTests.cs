@@ -271,7 +271,7 @@ public sealed class OwnershipTests
         Task options = peer.ServeAsync(async (stream, token) =>
         {
             await LoopbackPeer.ReadBlockAsync(stream, token);
-            await LoopbackPeer.ReplyAsync(stream, "ICAP/1.0 200 OK\r\nMethods: RESPMOD\r\n\r\n", token);
+            await LoopbackPeer.ReplyAsync(stream, "ICAP/1.0 200 OK\r\nMethods: RESPMOD\r\nEncapsulated: null-body=0\r\n\r\n", token);
         });
         await client.GetServiceOptionsAsync(peer.Token);
         await options;
