@@ -22,26 +22,31 @@ internal static class TransportChecks
         using var root = X509CertificateLoader.LoadCertificate(authority.Export(X509ContentType.Cert));
         if (OperatingSystem.IsMacOS())
         {
-            // The hosted runner is disposable. Use its system keychain and remove this unique test CA.
+            // The disposable runner's trust-settings removal can prompt for interaction.
+            // Delete the exact certificate from its keychain and check TLS again before the VM is discarded.
             const string keychain = "/Library/Keychains/System.keychain";
             const string certificateFile = "loopback-test-ca.cer";
             await File.WriteAllBytesAsync(certificateFile, root.RawData, token);
-            await RunSecurityAsync("add-trusted-cert", "-d", "-r", "trustRoot", "-k", keychain, certificateFile);
+            Console.WriteLine("Installing the synthetic CA in the macOS system keychain.");
+            await RunSecurityAsync("add-trusted-cert", "-d", "-r", "trustRoot", "-p", "ssl", "-k", keychain, certificateFile);
             try { await CheckTrustedAsync(root, authority, server, token); }
-            finally
-            {
-                try { await RunSecurityAsync("remove-trusted-cert", "-d", certificateFile); }
-                finally { await RunSecurityAsync("delete-certificate", "-Z", root.Thumbprint, keychain); }
-            }
+            finally { await RunSecurityAsync("delete-certificate", "-Z", root.GetCertHashString(HashAlgorithmName.SHA256), keychain); }
         }
         else
         {
-            using var trust = new X509Store(StoreName.Root, StoreLocation.CurrentUser);
+            // The Windows per-user store can open a native confirmation dialog. The disposable
+            // Windows runner has administrator access to its machine store.
+            StoreLocation location = OperatingSystem.IsWindows() ? StoreLocation.LocalMachine : StoreLocation.CurrentUser;
+            using var trust = new X509Store(StoreName.Root, location);
             trust.Open(OpenFlags.ReadWrite);
+            Console.WriteLine($"Installing the synthetic CA in the {location} root store.");
             trust.Add(root);
             try { await CheckTrustedAsync(root, authority, server, token); }
             finally { trust.Remove(root); }
         }
+
+        Console.WriteLine("Checking that the synthetic peer is rejected after removing the test CA.");
+        await CheckTlsAsync(server, SslProtocols.Tls12, expectedSuccess: false, token);
     }
 
     private static async Task CheckCancellationAsync(CancellationToken token)
@@ -183,9 +188,9 @@ internal static class TransportChecks
         {
             process.Kill(entireProcessTree: true);
             await process.WaitForExitAsync();
-            throw;
+            throw new TimeoutException($"The macOS {arguments[0]} command timed out.");
         }
         if (process.ExitCode != 0)
-            throw new InvalidOperationException($"The test trust-store command exited with {process.ExitCode}.");
+            throw new InvalidOperationException($"The macOS {arguments[0]} command exited with {process.ExitCode}.");
     }
 }
