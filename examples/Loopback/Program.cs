@@ -4,6 +4,20 @@ using System.Text;
 using KeelMatrix.IcapResMod;
 
 Environment.SetEnvironmentVariable("KEELMATRIX_NO_TELEMETRY", "1");
+if (args is ["--windows-tls-trial", string trialClient, string history, string resume])
+{
+    try
+    {
+        await TransportChecks.RunWindowsTrialAsync(trialClient, history, bool.Parse(resume));
+        return 0;
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"[Windows TLS] Trial failed: {ex}");
+        return 1;
+    }
+}
+
 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 using var listener = new TcpListener(IPAddress.Loopback, 0);
 listener.Start();
@@ -12,8 +26,12 @@ var client = new IcapResModClient(new Uri($"icap://{listener.LocalEndpoint}/adap
 const string replacement = "ICAP/1.0 200 OK\r\nEncapsulated: res-body=0\r\n\r\n3\r\nNEW\r\n0\r\n\r\n";
 await ExchangeAsync("ICAP/1.0 204 No Content\r\nEncapsulated: null-body=0\r\n\r\n", IcapResModOutcome.NoModification, "");
 await ExchangeAsync(replacement, IcapResModOutcome.Modified, "NEW");
-using var transportTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+bool compareWindowsTls = OperatingSystem.IsWindows() &&
+    Environment.GetEnvironmentVariable("KEELMATRIX_CONSUMER_TEST_TRUST") == "1";
+using var transportTimeout = new CancellationTokenSource(compareWindowsTls
+    ? TimeSpan.FromMinutes(3) : TimeSpan.FromSeconds(30));
 await TransportChecks.RunAsync(transportTimeout.Token);
+return 0;
 
 async Task ExchangeAsync(string reply, IcapResModOutcome expected, string expectedBody)
 {

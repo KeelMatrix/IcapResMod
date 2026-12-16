@@ -16,10 +16,12 @@ internal static class TransportChecks
     {
         await CheckCancellationAsync(token);
 
+        bool checkTrusted = Environment.GetEnvironmentVariable("KEELMATRIX_CONSUMER_TEST_TRUST") == "1";
         using var authority = TlsCertificates.CreateAuthority();
-        using var server = TlsCertificates.Issue(authority, server: true, IPAddress.Loopback);
+        using var server = TlsCertificates.Issue(authority, server: true, IPAddress.Loopback,
+            exportable: checkTrusted && OperatingSystem.IsWindows());
         await CheckTlsAsync(server, SslProtocols.Tls12, expectedSuccess: false, token);
-        if (Environment.GetEnvironmentVariable("KEELMATRIX_CONSUMER_TEST_TRUST") != "1")
+        if (!checkTrusted)
             return;
 
         using var root = X509CertificateLoader.LoadCertificate(authority.Export(X509ContentType.Cert));
@@ -65,45 +67,118 @@ internal static class TransportChecks
         // The per-user store can open a confirmation dialog. This check runs on a disposable administrator's host.
         using var trust = new X509Store(StoreName.Root, StoreLocation.LocalMachine);
         trust.Open(OpenFlags.ReadWrite);
-        var failures = new List<Exception>();
-        Console.WriteLine("Installing the synthetic CA in the LocalMachine root store.");
-        trust.Add(root);
+        // Each trial imports the same synthetic leaf and key from its private stdin pipe.
+        byte[] pfx = server.Export(X509ContentType.Pkcs12, string.Empty);
         try
         {
-            await ProbeAsync("trusted package TLS 1.2",
-                ct => CheckTlsAsync(server, SslProtocols.Tls12, expectedSuccess: true, ct));
-            foreach (bool allowResume in new[] { false, true })
-            {
-                await ProbeAsync($"trusted package TLS 1.3, AllowTlsResume={allowResume}",
-                    ct => CheckTlsAsync(server, SslProtocols.Tls13, expectedSuccess: true, ct, allowTlsResume: allowResume));
-                await ProbeAsync($"trusted SslStream TLS 1.3, AllowTlsResume={allowResume}",
-                    ct => CheckTlsAsync(server, SslProtocols.Tls13, expectedSuccess: true, ct,
-                        allowTlsResume: allowResume, useSslStreamClient: true));
-            }
-        }
-        finally { trust.Remove(root); }
-
-        await ProbeAsync("package TLS 1.2 rejection after removing the test CA",
-            ct => CheckTlsAsync(server, SslProtocols.Tls12, expectedSuccess: false, ct));
-        if (failures.Count > 0)
-            throw new AggregateException("Windows TLS checks failed.", failures);
-
-        async Task ProbeAsync(string description, Func<CancellationToken, Task> check)
-        {
-            token.ThrowIfCancellationRequested();
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-            timeout.CancelAfter(TimeSpan.FromSeconds(4));
-            Console.WriteLine($"[Windows TLS] Starting {description}.");
+            var failures = new List<Exception>();
+            Console.WriteLine("Installing the synthetic CA in the LocalMachine root store.");
+            trust.Add(root);
             try
             {
-                await check(timeout.Token);
-                Console.WriteLine($"[Windows TLS] Passed {description}.");
+                foreach (bool allowResume in new[] { false, true })
+                {
+                    foreach (string history in new[] { "direct", "after-tls12" })
+                    {
+                        await ProbeAsync("package", history, allowResume);
+                        await ProbeAsync("sslstream", history, allowResume);
+                    }
+                }
             }
-            catch (Exception ex) when (!token.IsCancellationRequested)
+            finally { trust.Remove(root); }
+
+            await ProbeAsync("package", "after-removal", allowResume: false);
+            if (failures.Count > 0)
+                throw new AggregateException("Windows TLS checks failed.", failures);
+
+            async Task ProbeAsync(string client, string history, bool allowResume)
             {
-                Console.Error.WriteLine($"[Windows TLS] Failed {description}: {ex.Message}");
-                failures.Add(new InvalidOperationException(description, ex));
+                token.ThrowIfCancellationRequested();
+                string description = $"{client}, {history}, AllowTlsResume={allowResume}";
+                var elapsed = Stopwatch.StartNew();
+                Console.WriteLine($"[Windows TLS] Starting {description}.");
+                try
+                {
+                    await RunTrialProcessAsync(pfx, client, history, allowResume, token);
+                    Console.WriteLine($"[Windows TLS] Passed {description} ({elapsed.Elapsed.TotalSeconds:F2}s).");
+                }
+                catch (Exception ex) when (!token.IsCancellationRequested)
+                {
+                    Console.Error.WriteLine($"[Windows TLS] Failed {description} ({elapsed.Elapsed.TotalSeconds:F2}s): {ex.Message}");
+                    failures.Add(new InvalidOperationException(description, ex));
+                }
             }
+        }
+        finally { CryptographicOperations.ZeroMemory(pfx); }
+    }
+
+    private static async Task RunTrialProcessAsync(byte[] pfx, string client, string history, bool allowResume,
+        CancellationToken token)
+    {
+        string executable = Environment.ProcessPath ?? throw new InvalidOperationException("The process path is unavailable.");
+        var startInfo = new ProcessStartInfo(executable) { RedirectStandardInput = true };
+        if (string.Equals(Path.GetFileNameWithoutExtension(executable), "dotnet", StringComparison.OrdinalIgnoreCase))
+            startInfo.ArgumentList.Add(typeof(TransportChecks).Assembly.Location);
+        startInfo.ArgumentList.Add("--windows-tls-trial");
+        startInfo.ArgumentList.Add(client);
+        startInfo.ArgumentList.Add(history);
+        startInfo.ArgumentList.Add(allowResume.ToString());
+
+        using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("Could not start the TLS trial.");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(18));
+        try
+        {
+            using (var input = process.StandardInput.BaseStream)
+                await input.WriteAsync(pfx, timeout.Token);
+            await process.WaitForExitAsync(timeout.Token);
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                process.Kill();
+                await process.WaitForExitAsync(CancellationToken.None);
+            }
+        }
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException($"TLS trial exited with code {process.ExitCode}.");
+    }
+
+    internal static async Task RunWindowsTrialAsync(string client, string history, bool allowResume)
+    {
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("The session reuse comparison requires Windows.");
+
+        Console.WriteLine($"[Windows TLS] Trial process {Environment.ProcessId}, {RuntimeInformation.FrameworkDescription}.");
+        using var pfx = new MemoryStream();
+        using var startup = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        using (var input = Console.OpenStandardInput())
+            await input.CopyToAsync(pfx, startup.Token);
+        X509Certificate2 certificate;
+        try
+        {
+            certificate = X509CertificateLoader.LoadPkcs12(pfx.GetBuffer().AsSpan(0, (int)pfx.Length),
+                string.Empty, X509KeyStorageFlags.UserKeySet);
+        }
+        finally { CryptographicOperations.ZeroMemory(pfx.GetBuffer()); }
+        using var server = certificate;
+
+        bool useSslStream = client == "sslstream";
+        if (history == "after-tls12")
+            await CheckProtocolAsync(SslProtocols.Tls12, expectedSuccess: true, resume: false);
+
+        if (history == "after-removal")
+            await CheckProtocolAsync(SslProtocols.Tls12, expectedSuccess: false, resume: false);
+        else
+            await CheckProtocolAsync(SslProtocols.Tls13, expectedSuccess: true, resume: allowResume);
+
+        async Task CheckProtocolAsync(SslProtocols protocol, bool expectedSuccess, bool resume)
+        {
+            Console.WriteLine($"[Windows TLS] Starting {protocol}, AllowTlsResume={resume}.");
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+            await CheckTlsAsync(server, protocol, expectedSuccess, timeout.Token,
+                allowTlsResume: resume, useSslStreamClient: useSslStream);
         }
     }
 
@@ -159,7 +234,6 @@ internal static class TransportChecks
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var endpoint = new Uri($"icaps://{listener.LocalEndpoint}/adapt");
-        var consumer = new IcapResModClient(endpoint, new() { ClientCertificate = client });
         var options = new SslServerAuthenticationOptions
         {
             ServerCertificate = certificate,
@@ -218,6 +292,7 @@ internal static class TransportChecks
 
         async Task CheckClientAsync()
         {
+            var consumer = new IcapResModClient(endpoint, new() { ClientCertificate = client });
             try
             {
                 var result = await consumer.GetServiceOptionsAsync(token);

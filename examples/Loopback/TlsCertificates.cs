@@ -15,7 +15,8 @@ internal static class TlsCertificates
         return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-4), DateTimeOffset.UtcNow.AddDays(3));
     }
 
-    internal static X509Certificate2 Issue(X509Certificate2 authority, bool server, IPAddress address, bool expired = false)
+    internal static X509Certificate2 Issue(X509Certificate2 authority, bool server, IPAddress address,
+        bool expired = false, bool exportable = false)
     {
         using var key = RSA.Create(2048);
         var request = new CertificateRequest(server ? "CN=loopback service" : "CN=loopback caller", key,
@@ -39,7 +40,10 @@ internal static class TlsCertificates
         using var withKey = signed.CopyWithPrivateKey(key);
         string password = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
         byte[] pfx = withKey.Export(X509ContentType.Pkcs12, password);
-        try { return X509CertificateLoader.LoadPkcs12(pfx, password, X509KeyStorageFlags.UserKeySet); }
+        var keyStorage = X509KeyStorageFlags.UserKeySet;
+        if (exportable)
+            keyStorage |= X509KeyStorageFlags.Exportable;
+        try { return X509CertificateLoader.LoadPkcs12(pfx, password, keyStorage); }
         finally { CryptographicOperations.ZeroMemory(pfx); }
     }
 }
