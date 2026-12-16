@@ -1,0 +1,15 @@
+**/bin/
+**/obj/
+artifacts/
+TestResults/
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.userprefs
+*.log
+.DS_Store
+.env
+.env.*
+keelmatrix.telemetry.json
