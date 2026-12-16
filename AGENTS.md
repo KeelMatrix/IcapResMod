@@ -6,4 +6,4 @@ Run the relevant test class first. Use locked restore and a Release build before
 
 Use scripts/validate.ps1 for Release build, tests, pack inspection, and the isolated consumer. See docs/development.md for the command and the pre-icon diagnostic mode.
 
-Follow the [finalized changelog format](docs/development.md#validate-the-finalized-changelog) checked by scripts/Test-ReleaseState.ps1.
+Follow the [finalized installation instructions](docs/development.md#validate-the-finalized-installation-instructions) and [changelog format](docs/development.md#validate-the-finalized-changelog) checked by scripts/Test-ReleaseState.ps1.

@@ -2,6 +2,8 @@
 
 Use .NET SDK 10.0.404 for the solution. Set `KEELMATRIX_NO_TELEMETRY=1` before development runs. The validation script sets it for the build, tests, example, and package consumer.
 
+For vulnerabilities, follow the [private reporting instructions](../SECURITY.md#report-a-vulnerability).
+
 ```powershell
 pwsh -NoProfile -File scripts/validate.ps1
 ```
@@ -19,7 +21,11 @@ pwsh -NoProfile -File scripts/Test-Consumer.ps1 -PackageDirectory artifacts/pre-
 
 Use `artifacts/packages` after strict packaging. The consumer script creates an isolated project and cache, resolves the built artifact by package reference and restores its shared dependency from NuGet.org. It exercises ICAP 200 and 204, original-input retention, cancellation, unscoped IPv6 OPTIONS and RESPMOD, and ICAPS rejection of an untrusted certificate. Pass `-ConsumerFramework net11.0` for .NET 11. The solution's loopback project is used to check source compilation during development.
 
-Public pushes and pull requests run validation. Before the icon is present those runs produce diagnostic packages without an icon. Once it is present they use strict packaging. Manual diagnostic validation requires the pre-icon input, and the tag workflow requires strict packaging plus finalized installation instructions, a dated changelog entry and a matching tag and package version.
+Public pushes and pull requests run validation. Before the icon is present those runs produce diagnostic packages without an icon. Once it is present they use strict packaging. Manual diagnostic validation requires the pre-icon input, and the tag workflow requires strict packaging plus [finalized installation instructions](#validate-the-finalized-installation-instructions), a dated changelog entry and a matching tag and package version.
+
+## Validate the finalized installation instructions
+
+Use one top-level `## Install` heading in each README. Put the exact `dotnet add package` command for the evaluated package ID and version on its own in a closed `bash` code fence within that section. Use Markdown and complete HTML comments. The tag validation checks both source READMEs before packaging, then checks the README in the actual package before NuGet authentication.
 
 ## Validate the finalized changelog
 

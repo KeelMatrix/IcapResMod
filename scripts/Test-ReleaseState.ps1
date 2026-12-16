@@ -1,5 +1,6 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string] $Tag, [Parameter(Mandatory)][string] $Version)
+param([Parameter(Mandatory)][string] $Tag, [Parameter(Mandatory)][string] $PackageId,
+    [Parameter(Mandatory)][string] $Version)
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
@@ -72,6 +73,7 @@ foreach ($line in Get-Content -LiteralPath (Join-Path $repo CHANGELOG.md)) {
 if (!$targetFound) { throw 'The changelog must identify the dated target release.' }
 if (!$targetHasChange) { throw 'The dated target release must contain a change bullet.' }
 
-foreach ($path in 'README.md', 'src/KeelMatrix.IcapResMod/README.md') {
-    & "$PSScriptRoot/Test-ReadmeInstall.ps1" -Readme (Get-Content -LiteralPath (Join-Path $repo $path) -Raw) -Version $Version -Finalized
+foreach ($path in 'README.md', "src/$PackageId/README.md") {
+    $readme = Get-Content -LiteralPath (Join-Path $repo $path) -Raw
+    & "$PSScriptRoot/Test-ReadmeInstall.ps1" -Readme $readme -PackageId $PackageId -Version $Version -Finalized
 }

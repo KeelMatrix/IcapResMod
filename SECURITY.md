@@ -10,7 +10,7 @@ The latest released line receives best-effort security fixes.
 
 ## Safe integration
 
-Use a trusted configured service URI. The client rejects IPv6 zone identifiers during construction, before connecting. Plain ICAP is unencrypted. ICAPS permits TLS 1.2 or 1.3 as supported by the platform and checks the certificate and hostname. Use the platform trust store for enterprise roots. The caller owns any client certificate. The client does not downgrade to plaintext.
+Use a trusted configured service URI. The client rejects invalid DNS names after IDN conversion and IPv6 zone identifiers during construction, before connecting. Plain ICAP is unencrypted. ICAPS permits TLS 1.2 or 1.3 as supported by the platform and checks the certificate and hostname. Use the platform trust store for enterprise roots. The caller owns any client certificate. The client does not downgrade to plaintext.
 
 TLS disables issuer downloads, online revocation checks and TLS 1.2 renegotiation. Have the service send its intermediates or make them available locally. For mTLS, provide a client certificate with its private key and make any required intermediates available locally.
 

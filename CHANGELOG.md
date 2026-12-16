@@ -12,5 +12,5 @@
 - Receive typed ICAP 200 and 204 outcomes, adapted HTTP metadata, and dechunked output with separate trailers.
 - Stop uploads on early final replies and report a typed input failure with a lower-bound count if the pending input read throws.
 - Use bounded parsing, body ceilings, cancellation and deadlines over plain ICAP or ICAPS. ICAPS uses local platform trust and supports mTLS.
-- Configure services by DNS name, IPv4 address or unscoped IPv6 address. Invalid endpoint configuration, including IPv6 zone identifiers, is rejected before any exchange I/O.
+- Configure services by DNS name, IPv4 address or unscoped IPv6 address. The client validates normalized DNS names and rejects IPv6 zone identifiers before any exchange I/O.
 - Signal activation and heartbeat eligibility through shared opt-out telemetry after successful adaptation.

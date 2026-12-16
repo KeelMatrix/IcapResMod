@@ -5,6 +5,8 @@ namespace KeelMatrix.IcapResMod;
 
 internal sealed class Endpoint
 {
+    private const string DnsDots = ".\u3002\uff0e\uff61";
+
     internal Endpoint(Uri endpoint, IcapProtocolLimits limits)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
@@ -57,10 +59,13 @@ internal sealed class Endpoint
         if (hostBudget <= 0)
             throw Limit();
 
+        bool hasRootDot = false;
         if (hostType == UriHostNameType.Dns)
         {
             int colon = authority.IndexOf(':');
-            RequireDnsHostRoom(colon < 0 ? authority : authority[..colon], hostBudget);
+            ReadOnlySpan<char> dnsHost = colon < 0 ? authority : authority[..colon];
+            RequireDnsHostRoom(dnsHost, hostBudget);
+            hasRootDot = DnsDots.Contains(dnsHost[^1]);
         }
         ValidatePath(path);
 
@@ -77,6 +82,12 @@ internal sealed class Endpoint
             throw Invalid();
         if (Host.Length > hostBudget)
             throw Limit();
+        // IDN conversion can erase a label made entirely of ignored characters.
+        // Accept a final root dot only when it comes from a configured separator.
+        if (hostType == UriHostNameType.Dns &&
+            (Uri.CheckHostName(Host) is not (UriHostNameType.Dns or UriHostNameType.IPv4) ||
+             hasRootDot != Host.EndsWith('.')))
+            throw Invalid();
         Authority = (ipv6 ? $"[{Host}]" : Host) + portSuffix;
         Target = $"{endpoint.Scheme}://{Authority}{separator}{path}";
     }
@@ -93,7 +104,7 @@ internal sealed class Endpoint
         // shrink during normalization, but it still needs an octet as well as any separator.
         while (!host.IsEmpty)
         {
-            int dot = host.IndexOfAny(".\u3002\uff0e\uff61");
+            int dot = host.IndexOfAny(DnsDots);
             ReadOnlySpan<char> label = dot < 0 ? host : host[..dot];
             remaining -= Ascii.IsValid(label) ? label.Length : 1;
             if (dot < 0)
@@ -128,7 +139,7 @@ internal sealed class Endpoint
     }
 
     private static ArgumentException Invalid() =>
-        new("Use an absolute ICAP or ICAPS endpoint with an escaped service path and a host. ICAPS requires an explicit port.", "endpoint");
+        new("Use an absolute ICAP or ICAPS endpoint with a valid host and an escaped service path. ICAPS requires an explicit port.", "endpoint");
 
     private static ArgumentException Limit() =>
         new("The ICAP service request line exceeds configured byte limits.", "endpoint");

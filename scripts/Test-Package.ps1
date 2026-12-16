@@ -84,7 +84,7 @@ try {
     $readme = Read-ArchiveEntry $archive 'README.md'
     $sourceReadme = Get-Content (Join-Path $repo "src/$id/README.md") -Raw
     if ($readme -cne $sourceReadme) { throw 'The package must contain the exact project README.' }
-    & "$PSScriptRoot/Test-ReadmeInstall.ps1" -Readme $readme -Version $Version -Finalized:$Finalized
+    & "$PSScriptRoot/Test-ReadmeInstall.ps1" -Readme $readme -PackageId $metadata.id -Version $Version -Finalized:$Finalized
 
     $dll = $archive.GetEntry("lib/net8.0/$id.dll").Open()
     $assemblyBytes = [IO.MemoryStream]::new()

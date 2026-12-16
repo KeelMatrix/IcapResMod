@@ -13,12 +13,15 @@ Push-Location -LiteralPath $repo
 try {
     $project = 'src/KeelMatrix.IcapResMod/KeelMatrix.IcapResMod.csproj'
     $solution = 'KeelMatrix.IcapResMod.sln'
-    $version = (dotnet msbuild $project -nologo -getProperty:PackageVersion).Trim()
+    $metadata = dotnet msbuild $project -nologo '-getProperty:PackageId,PackageVersion' | ConvertFrom-Json
+    $version = $metadata.Properties.PackageVersion
     $icon = Test-Path -LiteralPath 'icon.png' -PathType Leaf
     if ($PreIcon -and ($ReleaseTag -or $icon)) {
         throw 'Pre-icon validation applies only to an untagged candidate without an icon.'
     }
-    if ($ReleaseTag) { & "$PSScriptRoot/Test-ReleaseState.ps1" -Tag $ReleaseTag -Version $version }
+    if ($ReleaseTag) {
+        & "$PSScriptRoot/Test-ReleaseState.ps1" -Tag $ReleaseTag -PackageId $metadata.Properties.PackageId -Version $version
+    }
     if (!$PreIcon -and !$icon) { throw 'A release-equivalent package requires the repository-root icon.png.' }
 
     $ignoreChecks = @('.vs/solution/db', '.idea/workspace.xml', '.vscode/settings.json',

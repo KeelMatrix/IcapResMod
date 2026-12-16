@@ -101,8 +101,14 @@ public sealed class MetadataTests
     [InlineData("icap://example.com:001344", "icap://example.com:1344", "?search=")]
     [InlineData("icap://bücher.example", "icap://xn--bcher-kva.example", "/some%2Fpath?search=")]
     [InlineData("icaps://bücher.example:443", "icaps://xn--bcher-kva.example:443", "/?search=")]
+    [InlineData("icap://xn--bcher-kva.example.", "icap://xn--bcher-kva.example.", "/some%2Fpath?search=")]
+    [InlineData("icaps://xn--bcher-kva.example:443", "icaps://xn--bcher-kva.example:443", "?search=")]
+    [InlineData("icaps://bücher\u3002example\uff61:00443", "icaps://xn--bcher-kva.example.:443", "/%2e/x%2fy?search=")]
+    [InlineData("icap://example.net.", "icap://example.net.", "?search=")]
     [InlineData("icap://ａｂ\u3002example", "icap://ab.example", "/?search=")]
+    [InlineData("icap://ａｂ\uff0eexample\u3002", "icap://ab.example.", "/?search=")]
     [InlineData("icap://127.0.0.1", "icap://127.0.0.1", "/?search=")]
+    [InlineData("icaps://127.0.0.1:443", "icaps://127.0.0.1:443", "/?search=")]
     [InlineData("icap://[0000:0000:0000:0000:0000:0000:0000:0001]", "icap://[::1]", "/?search=")]
     [InlineData("icap://[::1]:001344", "icap://[::1]:1344", "/%2e/x%2fy?search=")]
     [InlineData("icaps://[2001:0db8:0:0:0:0:0:0001]:443", "icaps://[2001:db8::1]:443", "/?search=")]
@@ -123,6 +129,8 @@ public sealed class MetadataTests
         string authority = normalized[(normalized.IndexOf("://", StringComparison.Ordinal) + 3)..];
         if (authority.StartsWith('['))
             Assert.Equal(authority[1..authority.IndexOf(']')], endpoint.Host);
+        else
+            Assert.Equal(authority.Split(':')[0], endpoint.Host);
         var request = new IcapResModRequest(new("HTTP/1.1", 204, "No Content", IcapHeaders.Empty));
         const string response = "HTTP/1.1 204 No Content\r\n\r\n";
         using var output = new MemoryStream();
@@ -170,13 +178,24 @@ public sealed class MetadataTests
     }
 
     [Theory]
-    [InlineData("icap")]
-    [InlineData("icaps")]
-    public void MalformedIdnIsAnInvalidEndpointArgument(string scheme)
+    [InlineData("\u200e")]
+    [InlineData("\u200f")]
+    [InlineData("\u202a\u202c")]
+    [InlineData("\u200e.example")]
+    [InlineData("\u200e\u3002example")]
+    [InlineData("a.\u200e.b")]
+    [InlineData("a\uff0e\u200f\uff61b")]
+    [InlineData("a.\u200e")]
+    [InlineData("a\uff61\u200f")]
+    [InlineData("a.\u200e.")]
+    [InlineData("a\uff0fb.example")]
+    public void MalformedIdnIsAnInvalidEndpointArgument(string host)
     {
-        // The fullwidth slash is accepted by Uri but normalizes to a host delimiter.
-        var uri = new Uri($"{scheme}://a\uff0fb.example:1344/adapt");
-        Assert.Throws<ArgumentException>("endpoint", () => new IcapResModClient(uri));
+        foreach (string scheme in new[] { "icap", "icaps" })
+        {
+            var uri = new Uri($"{scheme}://{host}:1344/%2e/adapt?q=%25");
+            Assert.Throws<ArgumentException>("endpoint", () => new IcapResModClient(uri));
+        }
     }
 
     [Theory]

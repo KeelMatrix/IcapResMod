@@ -14,12 +14,13 @@ $scratch = [IO.Directory]::CreateDirectory((Join-Path $base "icap-release-guards
 $version = '0.1.0'
 $id = 'KeelMatrix.IcapResMod'
 
-function Assert-Outcome([string] $Name, [bool] $Pass, [scriptblock] $Run) {
+function Assert-Outcome([string] $Name, [bool] $Pass, [scriptblock] $Run, [string] $ExpectedError) {
     $failure = $null
     try { & $Run | Out-Null }
     catch { $failure = $_ }
     if ($Pass -and $failure) { throw $failure }
     if (!$Pass -and !$failure) { throw "The guard accepted $Name." }
+    if (!$Pass -and $ExpectedError -and $failure.Exception.Message -cnotlike $ExpectedError) { throw $failure }
     "Checked $Name"
 }
 
@@ -52,7 +53,9 @@ try {
     $releaseGuard = Join-Path $testScripts.FullName 'Test-ReleaseState.ps1'
     $packageReadme = Join-Path $fixture "src/$id/README.md"
     New-Item -ItemType Directory -Path (Split-Path $packageReadme) -Force | Out-Null
-    $readme = "## Install`n`ndotnet add package $id --version $version"
+    $command = "dotnet add package $id --version $version"
+    $shellExample = "~~~bash`n$command`n~~~"
+    $readme = "## Install`n`n$shellExample"
     $heading = "## [$version] - 2026-01-01"
     $title = "# Changelog`n`n"
     $added = "$title$heading`n`n### Added`n`n"
@@ -104,16 +107,6 @@ try {
         @{ Name = 'setext first-release category'; Changelog = "$final`n`nSecurity`n--------`n`n- Other behavior." }
         @{ Name = 'HTML first-release category'; Changelog = "$final`n`n<h3>Security</h3>`n`n- Other behavior." }
         @{ Name = 'matching substrings are allowed'; Changelog = "$final`n- Supports known lengths and name resolution."; Pass = $true }
-        @{ Name = 'pending root install'; Root = $readme.Replace('## Install', '## Install (Pending)') }
-        @{ Name = 'coming-soon packed install'; Packed = $readme.Replace('## Install', '## Installation (Coming Soon)') }
-        @{ Name = 'unreleased badge in root README'; Root = "![](https://img.shields.io/badge/Status-Unreleased-yellow)`n`n$readme" }
-        @{ Name = 'unreleased badge in packed README'; Packed = "![](https://img.shields.io/badge/Status-Unreleased-yellow)`n`n$readme" }
-        @{ Name = 'unreleased admonition in root README'; Root = "> [!IMPORTANT]`n> This package is currently under active development.`n`n$readme" }
-        @{ Name = 'unreleased admonition in packed README'; Packed = "> [!IMPORTANT]`n> This package is currently under active development.`n`n$readme" }
-        @{ Name = 'prefix version'; Root = $readme.Replace($version, '0.1.01') }
-        @{ Name = 'prerelease version'; Packed = $readme.Replace($version, '0.1.0-rc') }
-        @{ Name = 'other package'; Packed = $readme.Replace($id, 'Another.Package') }
-        @{ Name = 'conflicting install commands'; Root = "$readme`n$($readme.Replace($version, '0.1.1'))" }
     )
     $notes = "$heading`n`n### Added`n`n$bullet"
     $cases += @(
@@ -129,17 +122,72 @@ try {
         Set-Content -LiteralPath (Join-Path $fixture 'README.md') ($case.Root ?? $readme)
         Set-Content -LiteralPath $packageReadme ($case.Packed ?? $readme)
         $caseVersion = $case.Version ?? $version
-        Assert-Outcome $case.Name ([bool]$case.Pass) { & $releaseGuard -Tag ($case.Tag ?? "v$caseVersion") -Version $caseVersion }
+        Assert-Outcome $case.Name ([bool]$case.Pass) {
+            & $releaseGuard -Tag ($case.Tag ?? "v$caseVersion") -PackageId $id -Version $caseVersion
+        }
     }
 
     $changelog = Join-Path $fixture 'CHANGELOG.md'
+    $rootReadme = Join-Path $fixture 'README.md'
+    $markdownFence = '````'
+    $shortFence = '```'
+    $closedComment = "<!-- Hidden editorial note`n## Example`n-->"
+    $readmeCases = @(
+        @{ Name = 'visible Bash install followed by an example'; Readme = $readme.Replace('~~~', $shortFence) + "`n`n$shortFence" + "csharp`nusing $id;`n$shortFence"; Pass = $true }
+        @{ Name = 'visible install after comments and fences'; Readme = "$closedComment`n`n$markdownFence" + "text`n<!--`n$shortFence`n$markdownFence`n`n$readme"; Pass = $true }
+        @{ Name = 'visible install with prose and CRLF'; Readme = ("## Install  `n`nAdd the package to your project.`n`n~~~bash  `n$command `t`n~~~~ `t").Replace("`n", "`r`n"); Pass = $true }
+        @{ Name = 'commented install section'; Readme = "<!--`n$readme`n-->" }
+        @{ Name = 'install heading in a comment'; Readme = "<!--`n## Install`n-->`n`n$shellExample" }
+        @{ Name = 'install command in a comment'; Readme = "## Install`n`n<!--`n$shellExample`n-->" }
+        @{ Name = 'unclosed comment'; Readme = "<!--`n`n$readme" }
+        @{ Name = 'outer backtick example'; Readme = "$markdownFence" + "markdown`n$readme`n$markdownFence" }
+        @{ Name = 'outer tilde example'; Readme = "   ~~~~ markdown`n$readme`n  ~~~~~ `t" }
+        @{ Name = 'short outer fence close'; Readme = "$markdownFence`n$shortFence`n$readme" }
+        @{ Name = 'wrong outer fence delimiter'; Readme = "$markdownFence`n~~~~`n$readme" }
+        @{ Name = 'outer fence close with text'; Readme = "~~~~`n~~~~ text`n$readme" }
+        @{ Name = 'quoted install'; Readme = ($readme -replace '(?m)^', '> ') }
+        @{ Name = 'list-nested install'; Readme = "- Example`n`n" + ($readme -replace '(?m)^', '  ') }
+        @{ Name = 'install under hidden HTML'; Readme = "<div hidden>`n`n$readme`n`n</div>" }
+        @{ Name = 'markup appended to a comment'; Readme = "<!-- note --><div hidden>`n`n$readme" }
+        @{ Name = 'command after later section heading'; Readme = "## Install`n`nSee below.`n`n## Example`n`n$shellExample" }
+        @{ Name = 'command before install section'; Readme = "$shellExample`n`n## Install" }
+        @{ Name = 'duplicate install section'; Readme = "$readme`n`n## Install" }
+        @{ Name = 'unfenced command'; Readme = "## Install`n`n$command" }
+        @{ Name = 'indented code command'; Readme = "## Install`n`n    $command" }
+        @{ Name = 'non-shell code command'; Readme = $readme.Replace('~~~bash', '~~~text') }
+        @{ Name = 'unclosed shell example'; Readme = $readme.Substring(0, $readme.Length - 3) }
+        @{ Name = 'command block with another command'; Readme = $readme.Replace($command, "$command`ndotnet restore") }
+        @{ Name = 'prefix version'; Readme = $readme.Replace($version, '0.1.01') }
+        @{ Name = 'prerelease version'; Readme = $readme.Replace($version, '0.1.0-rc') }
+        @{ Name = 'wrong package'; Readme = $readme.Replace($id, 'Other.Package') }
+        @{ Name = 'conflicting version in a later example'; Readme = "$readme`n`n## Example`n`n$($shellExample.Replace($version, '0.1.1'))" }
+        @{ Name = 'pending install heading'; Readme = $readme.Replace('## Install', '## Install (Pending)') }
+        @{ Name = 'coming-soon install heading'; Readme = $readme.Replace('## Install', '## Installation (Coming Soon)') }
+        @{ Name = 'unreleased badge'; Readme = "![](https://img.shields.io/badge/Status-Unreleased-yellow)`n`n$readme" }
+        @{ Name = 'unreleased admonition'; Readme = "> [!IMPORTANT]`n> This package is currently under active development.`n`n$readme" }
+    )
+    Set-Content -LiteralPath $changelog $final
+    foreach ($case in $readmeCases) {
+        foreach ($path in $rootReadme, $packageReadme) {
+            Set-Content -LiteralPath $rootReadme $readme
+            Set-Content -LiteralPath $packageReadme $readme
+            Set-Content -LiteralPath $path $case.Readme
+            $name = "$($case.Name) ($([IO.Path]::GetRelativePath($fixture, $path)))"
+            Assert-Outcome $name ([bool]$case.Pass) {
+                & $releaseGuard -Tag "v$version" -PackageId $id -Version $version
+            } 'The README*'
+        }
+    }
+
     Set-Content -LiteralPath (Join-Path $fixture 'README.md') $readme
     Set-Content -LiteralPath $packageReadme $readme
     foreach ($marker in 'now', 'no longer', 'previously', 'formerly', 'used to', 'fixed', 'fixes',
             'corrected', 'resolved', 'addressed', 'this removes', 'this fixes', 'changed from') {
         foreach ($form in $marker, $marker.ToUpperInvariant()) {
             Set-Content -LiteralPath $changelog "$final`n- The service $form supports previews."
-            Assert-Outcome "first-release marker ($form)" $false { & $releaseGuard -Tag "v$version" -Version $version }
+            Assert-Outcome "first-release marker ($form)" $false {
+                & $releaseGuard -Tag "v$version" -PackageId $id -Version $version
+            }
         }
     }
 
@@ -147,17 +195,21 @@ try {
     # first-release failure reaches the caller before pack or even the strict icon check.
     & {
         function dotnet {
-            if ($args[0] -cne 'msbuild' -or ($args[-2..-1] -join '') -cne '-getProperty:PackageVersion') {
+            if ($args[0] -cne 'msbuild' -or $args[-1] -cne '-getProperty:PackageId,PackageVersion') {
                 throw 'Unexpected dotnet command in release validation fixture.'
             }
-            $version
+            @{ Properties = @{ PackageId = $id; PackageVersion = $version } } | ConvertTo-Json -Compress
         }
         $validate = Join-Path $testScripts.FullName 'validate.ps1'
         foreach ($case in @(
                 @{ Notes = $fencedBullet; Error = 'The changelog supports only*' }
                 @{ Notes = "$final`n- Support now includes previews."; Error = 'The first release entry must describe*' }
+                @{ Notes = $final; Root = "<!--`n$readme`n-->"; Error = 'The README must have one visible Install section*' }
+                @{ Notes = $final; Packed = "## Install`n`n## Example`n`n$shellExample"; Error = 'The README must have one visible Install section*' }
                 @{ Notes = $final; Error = 'A release-equivalent package requires*' })) {
             Set-Content -LiteralPath $changelog $case.Notes
+            Set-Content -LiteralPath $rootReadme ($case.Root ?? $readme)
+            Set-Content -LiteralPath $packageReadme ($case.Packed ?? $readme)
             try { & $validate -ReleaseTag "v$version" }
             catch {
                 if ($_.Exception.Message -cnotlike $case.Error) { throw }
@@ -176,6 +228,31 @@ try {
     $symbolPath = Join-Path $pair.FullName $symbolFile
     Assert-Outcome 'coherent package and symbol pair' $true {
         & $guard -PackageDirectory $pair.FullName -Version $PackageVersion -PreIcon:$PreIcon -Finalized:$Finalized
+    }
+
+    if ($PreIcon) {
+        # Exercise the actual archive inspector with matching project and
+        # archived README bytes. Read provenance from the original Git metadata.
+        $repo = Split-Path $PSScriptRoot
+        $gitDir = git -C $repo rev-parse --absolute-git-dir
+        if ($LASTEXITCODE -ne 0) { throw 'Could not locate the package source Git metadata.' }
+        Set-Content -LiteralPath (Join-Path $fixture '.git') "gitdir: $gitDir"
+        Copy-Item -LiteralPath (Join-Path $repo 'Directory.Packages.props'),
+            (Join-Path $repo 'keelmatrix.website.json') -Destination $fixture
+        Copy-Item -LiteralPath $guard -Destination $testScripts.FullName
+        $fixtureGuard = Join-Path $testScripts.FullName 'Test-Package.ps1'
+        $packageFile = "$id.$PackageVersion.nupkg"
+        $packagePath = Join-Path $pair.FullName $packageFile
+        foreach ($case in $readmeCases) {
+            Copy-Item -LiteralPath (Join-Path $feed $packageFile) -Destination $packagePath -Force
+            $fixtureReadme = $case.Readme.Replace($version, $PackageVersion)
+            Set-Content -LiteralPath $packageReadme $fixtureReadme -NoNewline
+            Edit-ZipEntry $packagePath 'README.md' { [Text.Encoding]::UTF8.GetBytes($fixtureReadme) }
+            Assert-Outcome "$($case.Name) (archived README)" ([bool]$case.Pass) {
+                & $fixtureGuard -PackageDirectory $pair.FullName -Version $PackageVersion -PreIcon -Finalized
+            } 'The README*'
+        }
+        Copy-Item -LiteralPath (Join-Path $feed $packageFile) -Destination $packagePath -Force
     }
     foreach ($change in @(
             @{ From = "<id>$id</id>"; To = '<id>Another.Package</id>' }
