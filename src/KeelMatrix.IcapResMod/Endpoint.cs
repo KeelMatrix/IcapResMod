@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 
 namespace KeelMatrix.IcapResMod;
@@ -14,70 +16,69 @@ internal sealed class Endpoint
     internal Endpoint(Uri endpoint, IcapProtocolLimits limits)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
-        if (!endpoint.IsAbsoluteUri || endpoint.Scheme is not ("icap" or "icaps"))
-            throw Invalid();
-
         string original = endpoint.OriginalString;
-        if (!original.StartsWith(endpoint.Scheme + "://", StringComparison.OrdinalIgnoreCase) ||
+        UseTls = original.StartsWith("icaps://", StringComparison.OrdinalIgnoreCase);
+        string scheme = UseTls ? "icaps" : "icap";
+        if (!endpoint.IsAbsoluteUri ||
+            (!UseTls && !original.StartsWith("icap://", StringComparison.OrdinalIgnoreCase)) ||
             original.AsSpan().IndexOfAnyInRange('\0', ' ') >= 0 ||
-            original.Contains('\u007f', StringComparison.Ordinal) ||
-            original.Contains('#', StringComparison.Ordinal) || original.Contains('\\', StringComparison.Ordinal))
+            original.AsSpan().ContainsAny('\u007f', '#', '\\'))
             throw Invalid();
 
-        int start = endpoint.Scheme.Length + 3;
+        // Registered URI parsers can supply ports and classify hosts differently.
+        // Read the written authority before deriving the routing and wire values.
+        int start = scheme.Length + 3;
         int authorityEnd = original.IndexOfAny(['/', '?'], start);
         if (authorityEnd < 0)
             authorityEnd = original.Length;
         ReadOnlySpan<char> authority = original.AsSpan(start, authorityEnd - start);
-        if (authority.Length == 0 || authority.Contains('@') ||
-            authority[^1] == ':')
+        if (authority.IsEmpty || authority.Contains('@'))
             throw Invalid();
 
-        if (authority[0] == '[')
+        bool ipv6 = authority[0] == '[';
+        ReadOnlySpan<char> host;
+        ReadOnlySpan<char> suffix;
+        if (ipv6)
         {
-            // Uri.IdnHost retains the zone, including any escapes. Reject it in the
-            // original authority before Uri normalizes the host or copies the zone.
-            if (authority.Contains('%'))
+            int closing = authority.IndexOf(']');
+            ReadOnlySpan<char> literal = closing < 0 ? authority : authority[..closing];
+            if (literal.Contains('%'))
                 throw new ArgumentException("IPv6 zone identifiers are unsupported.", nameof(endpoint));
-            if (!authority.Contains(']'))
+            if (closing < 0)
                 throw Invalid();
+
+            host = authority[1..closing];
+            suffix = authority[(closing + 1)..];
+        }
+        else
+        {
+            int colon = authority.IndexOf(':');
+            host = colon < 0 ? authority : authority[..colon];
+            suffix = colon < 0 ? [] : authority[colon..];
         }
 
-        UriHostNameType hostType = endpoint.HostNameType;
-        if (hostType is not (UriHostNameType.Dns or UriHostNameType.IPv4 or UriHostNameType.IPv6))
-            throw Invalid();
-        UseTls = endpoint.Scheme == "icaps";
-        int explicitPort = endpoint.Port;
-        Port = explicitPort == -1 && !UseTls ? 1344 : explicitPort;
-        if (Port <= 0)
+        if (suffix.IsEmpty && !UseTls)
+            Port = 1344;
+        else if (!suffix.IsEmpty && suffix[0] == ':' &&
+            ushort.TryParse(suffix[1..], NumberStyles.None, CultureInfo.InvariantCulture, out ushort port) && port > 0)
+            Port = port;
+        else
             throw Invalid();
 
         // Uri may normalize escaped dot segments. Use the original escaped service identifier.
         ReadOnlySpan<char> path = original.AsSpan(authorityEnd);
         string separator = path.IsEmpty || path[0] != '/' ? "/" : "";
-        string portSuffix = explicitPort == -1 ? "" : ":" + Port.ToString(CultureInfo.InvariantCulture);
-        bool ipv6 = hostType == UriHostNameType.IPv6;
+        string portSuffix = suffix.IsEmpty ? "" : ":" + Port.ToString(CultureInfo.InvariantCulture);
         int hostBudget = Math.Min(limits.MaxLineBytes, limits.MaxIcapHeaderBytes - 4) -
-            RequestFraming.IcapRequestLineSyntaxBytes - endpoint.Scheme.Length - "://".Length -
+            RequestFraming.IcapRequestLineSyntaxBytes - scheme.Length - "://".Length -
             portSuffix.Length - (ipv6 ? 2 : 0) - separator.Length - path.Length;
         if (hostBudget <= 0)
             throw Limit();
 
         ValidatePath(path);
-        if (hostType == UriHostNameType.Dns)
-        {
-            int colon = authority.IndexOf(':');
-            ReadOnlySpan<char> dnsHost = colon < 0 ? authority : authority[..colon];
-            Host = ReadDnsHost(endpoint, dnsHost, hostBudget);
-        }
-        else
-        {
-            Host = ReadAsciiHost(endpoint);
-        }
-        if (Host.Length > hostBudget)
-            throw Limit();
+        Host = ReadHost(host, ipv6, hostBudget);
         Authority = (ipv6 ? $"[{Host}]" : Host) + portSuffix;
-        Target = $"{endpoint.Scheme}://{Authority}{separator}{path}";
+        Target = $"{scheme}://{Authority}{separator}{path}";
     }
 
     internal string Host { get; }
@@ -86,55 +87,64 @@ internal sealed class Endpoint
     internal string Target { get; }
     internal bool UseTls { get; }
 
-    private static string ReadAsciiHost(Uri endpoint)
+    private static string ReadHost(ReadOnlySpan<char> configured, bool ipv6, int hostBudget)
     {
-        try
+        if (IPAddress.TryParse(configured, out IPAddress? address) &&
+            address.AddressFamily == (ipv6 ? AddressFamily.InterNetworkV6 : AddressFamily.InterNetwork))
         {
-            string host = endpoint.IdnHost;
-            if (Ascii.IsValid(host))
-                return host;
+            string literal = address.ToString();
+            if (literal.Length > hostBudget)
+                throw Limit();
+            return literal;
         }
-        catch (UriFormatException)
-        {
+        if (ipv6)
             throw Invalid();
-        }
-        throw Invalid();
-    }
 
-    private static string ReadDnsHost(Uri endpoint, ReadOnlySpan<char> configured, int hostBudget)
-    {
         RequireDnsHostRoom(configured, hostBudget);
-        bool hasRootDot = !configured.IsEmpty && DnsDots.Contains(configured[^1]);
-        string host = ReadAsciiHost(endpoint);
-        if (host.EndsWith('.') != hasRootDot)
-            throw Invalid();
-
-        ReadOnlySpan<char> name = hasRootDot ? host.AsSpan(0, host.Length - 1) : host.AsSpan();
-        if (hasRootDot)
-            configured = configured[..^1];
-        // Each separator becomes a label-length octet. Count the first length octet and the root.
-        if (name.Length + 2 > MaxDnsWireBytes)
-            throw Invalid();
+        var name = new StringBuilder(Math.Min(hostBudget, MaxDnsWireBytes));
         while (true)
         {
-            int dot = name.IndexOf('.');
-            int configuredDot = configured.IndexOfAny(DnsDots);
-            // IDN conversion can erase a label made entirely of ignored characters.
-            if ((dot < 0) != (configuredDot < 0))
-                throw Invalid();
-
-            ReadOnlySpan<char> label = dot < 0 ? name : name[..dot];
-            ReadOnlySpan<char> originalLabel = configuredDot < 0 ? configured : configured[..configuredDot];
-            // An ASCII IDN spelling must pass validation as supplied, apart from case.
-            if (originalLabel.StartsWith(AsciiIdnPrefix, StringComparison.OrdinalIgnoreCase) &&
-                Ascii.IsValid(originalLabel) && !originalLabel.Equals(label, StringComparison.OrdinalIgnoreCase))
-                throw Invalid();
+            int dot = configured.IndexOfAny(DnsDots);
+            ReadOnlySpan<char> label = dot < 0 ? configured : configured[..dot];
+            if (!Ascii.IsValid(label))
+                label = ToAsciiLabel(label);
             ValidateDnsLabel(label);
-            if (dot < 0)
-                return host;
-            name = name[(dot + 1)..];
-            configured = configured[(configuredDot + 1)..];
+            name.Append(label);
+            // On the wire, separators become label-length octets and the root takes one octet.
+            if (name.Length + 2 > MaxDnsWireBytes)
+                throw Invalid();
+            if (dot >= 0)
+                name.Append('.');
+            if (name.Length > hostBudget)
+                throw Limit();
+
+            if (dot < 0 || dot == configured.Length - 1)
+                return name.ToString().ToLowerInvariant();
+            configured = configured[(dot + 1)..];
         }
+    }
+
+    private static string ToAsciiLabel(ReadOnlySpan<char> label)
+    {
+        string text;
+        if (label.IndexOfAnyInRange('\u200e', '\u202e') < 0)
+        {
+            text = label.ToString();
+        }
+        else
+        {
+            // Keep the prior normalization of embedded bidirectional marks, within the same label.
+            var visible = new StringBuilder(Math.Min(label.Length, MaxDnsLabelBytes));
+            foreach (char c in label)
+            {
+                if (c is not ('\u200e' or '\u200f' or >= '\u202a' and <= '\u202e'))
+                    visible.Append(c);
+            }
+            text = visible.ToString();
+        }
+
+        try { return Idn.GetAscii(text); }
+        catch (ArgumentException) { throw Invalid(); }
     }
 
     private static void ValidateDnsLabel(ReadOnlySpan<char> label)
@@ -150,7 +160,7 @@ internal sealed class Endpoint
         if (!label.StartsWith(AsciiIdnPrefix, StringComparison.OrdinalIgnoreCase))
             return;
 
-        // Uri can leave an ASCII IDN label as supplied, even when it is malformed.
+        // Validate an already-encoded label by checking its Unicode round trip.
         try
         {
             string unicode = Idn.GetUnicode(label.ToString());
@@ -166,7 +176,7 @@ internal sealed class Endpoint
 
     private static void RequireDnsHostRoom(ReadOnlySpan<char> host, int remaining)
     {
-        // Uri bounds each DNS label. ASCII labels retain their length. A non-ASCII label can
+        // ASCII labels retain their length. A non-ASCII label can
         // shrink during normalization, but it still needs an octet as well as any separator.
         while (!host.IsEmpty)
         {

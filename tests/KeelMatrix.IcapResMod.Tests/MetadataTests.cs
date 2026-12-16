@@ -101,6 +101,8 @@ public sealed class MetadataTests
     [InlineData("icap://LOCALHOST", "icap://localhost", "/some%2Fpath?search=")]
     [InlineData("icaps://1-icap.example:11344", "icaps://1-icap.example:11344", "/?search=")]
     [InlineData("icap://example.com:001344", "icap://example.com:1344", "?search=")]
+    [InlineData("ICAP://example.com:0001", "icap://example.com:1", "?search=")]
+    [InlineData("ICAPS://[::1]:00065535", "icaps://[::1]:65535", "/%2e/x%2fy?search=")]
     [InlineData("icap://bücher.example", "icap://xn--bcher-kva.example", "/some%2Fpath?search=")]
     [InlineData("icaps://bücher.example:443", "icaps://xn--bcher-kva.example:443", "/?search=")]
     [InlineData("icap://xn--bcher-kva.example.", "icap://xn--bcher-kva.example.", "/some%2Fpath?search=")]
@@ -130,8 +132,10 @@ public sealed class MetadataTests
         var canceled = new CancellationToken(canceled: true);
         var endpoint = new Endpoint(uri, settings.Limits);
         string authority = normalized[(normalized.IndexOf("://", StringComparison.Ordinal) + 3)..];
-        int explicitPort = new Uri(normalized).Port;
-        Assert.Equal(explicitPort == -1 ? 1344 : explicitPort, endpoint.Port);
+        int colon = authority.LastIndexOf(':');
+        int expectedPort = colon > authority.IndexOf(']') ?
+            int.Parse(authority.AsSpan(colon + 1), System.Globalization.CultureInfo.InvariantCulture) : 1344;
+        Assert.Equal(expectedPort, endpoint.Port);
         if (authority.StartsWith('['))
             Assert.Equal(authority[1..authority.IndexOf(']')], endpoint.Host);
         else

@@ -15,11 +15,13 @@ public sealed partial class IcapResModClient
     private readonly Func<TcpClient> createTcpClient;
 
     /// <summary>Validates the endpoint and options without connecting.</summary>
-    /// <param name="endpoint">A trusted absolute ICAP or ICAPS service URI. The ASCII form of a DNS name
+    /// <param name="endpoint">A trusted absolute ICAP or ICAPS service URI. ICAP defaults to port 1344.
+    /// ICAPS requires an explicit port from 1 to 65535. The client reads the written authority
+    /// independently of application URI scheme registration. The ASCII form of a DNS name
     /// must fit in 63 octets per label and 255 octets on the DNS wire. IPv6 literals must omit zone identifiers.</param>
     /// <param name="options">Client settings. Pass <see langword="null"/> to use defaults.</param>
     /// <exception cref="ArgumentException">The endpoint or settings are invalid, including malformed or overlength DNS names,
-    /// invalid internationalized labels even when supplied as ASCII, raw or escaped IPv6 zone identifiers,
+    /// invalid ports, invalid internationalized labels even when supplied as ASCII, raw or escaped IPv6 zone identifiers,
     /// and endpoints that exceed configured request line limits.</exception>
     public IcapResModClient(Uri endpoint, IcapResModClientOptions? options = null)
         : this(endpoint, options, AdaptationTelemetry.Completed)

@@ -68,6 +68,10 @@ try {
         Copy-Item -Destination $scratch.FullName
     dotnet restore Consumer.csproj --configfile NuGet.config --packages (Join-Path $scratch.FullName 'packages') --no-http-cache -p:NuGetAuditMode=all
     dotnet run --project Consumer.csproj -c Release --no-restore
+    # Uri scheme registration is process-wide. Start a clean consumer for each registration.
+    foreach ($mode in 'unregistered', 'no-default', 'no-default-idn', 'positive-default', 'positive-default-idn') {
+        dotnet run --project Consumer.csproj -c Release --no-build -- --endpoint-checks $mode
+    }
     if ($IsWindows -and $env:KEELMATRIX_CONSUMER_TEST_TRUST -eq '1') {
         # Schannel can fail TLS 1.3 after TLS 1.2 in the same loopback process.
         dotnet run --project Consumer.csproj -c Release --no-build -- --windows-tls13

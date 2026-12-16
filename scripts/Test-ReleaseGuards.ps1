@@ -58,14 +58,25 @@ try {
     $readme = "## Install`n`n$shellExample"
     $heading = "## [$version] - 2026-01-01"
     $title = "# Changelog`n`n"
+    $purpose = 'This changelog records user-facing changes to KeelMatrix.IcapResMod.'
+    $intro = "$title$purpose`n`n"
     $added = "$title$heading`n`n### Added`n`n"
     $bullet = '- Added RESPMOD streaming.'
     $final = "$added$bullet"
+    $withIntro = "$intro## [Unreleased]`n`n$heading`n`n### Added`n`n$bullet"
     $fencedBullet = "$added~~~markdown`n$bullet`n~~~"
     $cases = @(
         @{ Name = 'finalized release'; Pass = $true }
         @{ Name = 'CRLF and horizontal whitespace'; Changelog = ($final.Replace('### Added', "###`tAdded ###`t").Replace("`n", "  `r`n") + "`r`n* Supports OPTIONS."); Pass = $true }
         @{ Name = 'empty Unreleased heading'; Changelog = $final.Replace($heading, "## [Unreleased]`n`n$heading"); Pass = $true }
+        @{ Name = 'visible purpose and finalized release'; Changelog = $withIntro; Pass = $true }
+        @{ Name = 'purpose after Unreleased'; Changelog = $withIntro.Replace("$title$purpose`n`n## [Unreleased]", "$title## [Unreleased]`n`n$purpose") }
+        @{ Name = 'second purpose line'; Changelog = $withIntro.Replace($purpose, "$purpose`nSecond introduction.") }
+        @{ Name = 'purpose opens an HTML comment'; Changelog = $withIntro.Replace($purpose, "$purpose <!--") }
+        @{ Name = 'impossible date after purpose'; Changelog = $withIntro.Replace('2026-01-01', '2026-02-30') }
+        @{ Name = 'duplicate version after purpose'; Changelog = "$withIntro`n`n$heading`n`n### Added`n`n$bullet" }
+        @{ Name = 'fenced version after purpose'; Changelog = $withIntro.Replace($heading, "~~~markdown`n$heading") + "`n~~~" }
+        @{ Name = 'draft bullet after purpose'; Changelog = $withIntro.Replace($bullet, '- Publication is pending.') }
         @{ Name = 'later release with first release in history'; Version = '0.1.1'; Pass = $true
            Changelog = "$title## [0.1.1] - 2026-02-01`n`n### Fixed`n`n- Fixed service discovery.`n`n$heading`n`n### Added`n`n$bullet"
            Root = $readme.Replace($version, '0.1.1'); Packed = $readme.Replace($version, '0.1.1') }
@@ -166,7 +177,7 @@ try {
         @{ Name = 'unreleased badge'; Readme = "![](https://img.shields.io/badge/Status-Unreleased-yellow)`n`n$readme" }
         @{ Name = 'unreleased admonition'; Readme = "> [!IMPORTANT]`n> This package is currently under active development.`n`n$readme" }
     )
-    Set-Content -LiteralPath $changelog $final
+    Set-Content -LiteralPath $changelog $withIntro
     foreach ($case in $readmeCases) {
         foreach ($path in $rootReadme, $packageReadme) {
             Set-Content -LiteralPath $rootReadme $readme
@@ -204,9 +215,9 @@ try {
         foreach ($case in @(
                 @{ Notes = $fencedBullet; Error = 'The changelog supports only*' }
                 @{ Notes = "$final`n- Support now includes previews."; Error = 'The first release entry must describe*' }
-                @{ Notes = $final; Root = "<!--`n$readme`n-->"; Error = 'The README must have one visible Install section*' }
-                @{ Notes = $final; Packed = "## Install`n`n## Example`n`n$shellExample"; Error = 'The README must have one visible Install section*' }
-                @{ Notes = $final; Error = 'A release-equivalent package requires*' })) {
+                @{ Notes = $withIntro; Root = "<!--`n$readme`n-->"; Error = 'The README must have one visible Install section*' }
+                @{ Notes = $withIntro; Packed = "## Install`n`n## Example`n`n$shellExample"; Error = 'The README must have one visible Install section*' }
+                @{ Notes = $withIntro; Error = 'A release-equivalent package requires*' })) {
             Set-Content -LiteralPath $changelog $case.Notes
             Set-Content -LiteralPath $rootReadme ($case.Root ?? $readme)
             Set-Content -LiteralPath $packageReadme ($case.Packed ?? $readme)

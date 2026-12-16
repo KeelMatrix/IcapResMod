@@ -8,11 +8,12 @@ if ($Tag -cnotmatch '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$' -or $Tag -cne 
     throw 'The release tag must be v followed by the evaluated suffix-free package version.'
 }
 
-# The changelog is a flat outline. Match only column-zero ATX headings and
-# single-line prose bullets. Other nonblank lines can introduce Markdown block
+# Allow one top-level prose line after the title. The release notes use
+# column-zero ATX headings and single-line prose bullets. Other lines can introduce Markdown block
 # contexts (fences, HTML, lists, quotes, indented code) and fail closed.
 $firstPublicVersion = '0.1.0'
 $title = $false
+$purpose = $false
 $entry = ''
 $targetFound = $false
 $targetHasAdded = $false
@@ -22,6 +23,10 @@ foreach ($line in Get-Content -LiteralPath (Join-Path $repo CHANGELOG.md)) {
     if (!$title) {
         if ($line -cnotmatch '^# Changelog[ \t]*$') { throw 'The changelog must begin with # Changelog.' }
         $title = $true
+        continue
+    }
+    if (!$purpose -and !$entry -and $line -cmatch '^\p{L}[^<>\p{Cc}]*[ \t]*$') {
+        $purpose = $true
         continue
     }
     if (!$entry -and $line -cmatch '^##[ \t]+\[Unreleased\][ \t]*$') {
@@ -43,7 +48,7 @@ foreach ($line in Get-Content -LiteralPath (Join-Path $repo CHANGELOG.md)) {
         }
         continue
     }
-    if (!$targetFound) { throw 'Only an empty Unreleased section may precede the dated target release.' }
+    if (!$targetFound) { throw 'Only a purpose line and an empty Unreleased section may precede the dated target release.' }
 
     $isCategory = $line -cmatch '^###[ \t]+([A-Za-z]+(?: [A-Za-z]+)*)(?:[ \t]+#+)?[ \t]*$'
     $category = if ($isCategory) { $Matches[1] }

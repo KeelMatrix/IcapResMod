@@ -4,6 +4,12 @@ using System.Text;
 using KeelMatrix.IcapResMod;
 
 Environment.SetEnvironmentVariable("KEELMATRIX_NO_TELEMETRY", "1");
+if (args is ["--endpoint-checks", var mode])
+{
+    using var endpointTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+    await EndpointChecks.RunAsync(mode, endpointTimeout.Token);
+    return;
+}
 if (args is ["--windows-tls13"])
 {
     using var tlsTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));

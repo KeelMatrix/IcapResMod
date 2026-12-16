@@ -23,7 +23,7 @@ Use `artifacts/packages` after strict packaging. The consumer script creates an 
 
 Public pushes and pull requests run validation. Before the icon is present those runs produce diagnostic packages without an icon. Once it is present they use strict packaging. Manual diagnostic validation requires the pre-icon input, and the tag workflow requires strict packaging plus [finalized installation instructions](#validate-the-finalized-installation-instructions), a dated changelog entry and a matching tag and package version.
 
-The endpoint tests check DNS label and wire-length boundaries after normalization, ASCII IDN validation and request framing for both operations. They use synthetic names without DNS queries. See [ICAP exchanges](exchanges.md) for the endpoint contract.
+The source endpoint tests check DNS label and wire-length boundaries after normalization, ASCII IDN validation and request framing without DNS queries. The package consumer starts a separate process for each URI registration case and checks both public operations, including TCP routing, escaped request targets, Host fields, byte limits and the ICAPS server name. These checks bind IPv4 loopback port 1344 to verify the default plain ICAP port. See [ICAP exchanges](exchanges.md) for the endpoint contract.
 
 ## Validate the finalized installation instructions
 
@@ -33,7 +33,7 @@ Use one top-level `## Install` heading in each README. Put the exact `dotnet add
 
 Pre-tag verification and the tag workflow run the same release-state check through `scripts/validate.ps1 -ReleaseTag v0.1.0`. Follow the flat format enforced by `scripts/Test-ReleaseState.ps1`.
 
-- Begin with `# Changelog`, followed by an optional empty `## [Unreleased]` heading and then `## [0.1.0] - YYYY-MM-DD`. Keep older dated versions below the target version.
+- Begin with `# Changelog` and a short purpose sentence on its own line at the left margin. Follow it with an empty `## [Unreleased]` section and then `## [0.1.0] - YYYY-MM-DD`. Keep older dated versions below the target version.
 - Give the first release exactly one `### Added` category, with at least one change bullet directly under it. Later categories use level-three headings with names made up of English letters and spaces.
 - Start each heading and bullet at the left margin. Write each bullet on one line with `- ` or `* ` and prose beginning with a letter or number. Blank lines are allowed. Keep examples, continuation lines, nested lists, quotes, HTML and code blocks outside the changelog.
 
