@@ -6,6 +6,10 @@ namespace KeelMatrix.IcapResMod;
 internal sealed class Endpoint
 {
     private const string DnsDots = ".\u3002\uff0e\uff61";
+    private const string AsciiIdnPrefix = "xn--";
+    private const int MaxDnsWireBytes = 255;
+    private const int MaxDnsLabelBytes = 63;
+    private static readonly IdnMapping Idn = new();
 
     internal Endpoint(Uri endpoint, IcapProtocolLimits limits)
     {
@@ -59,35 +63,19 @@ internal sealed class Endpoint
         if (hostBudget <= 0)
             throw Limit();
 
-        bool hasRootDot = false;
+        ValidatePath(path);
         if (hostType == UriHostNameType.Dns)
         {
             int colon = authority.IndexOf(':');
             ReadOnlySpan<char> dnsHost = colon < 0 ? authority : authority[..colon];
-            RequireDnsHostRoom(dnsHost, hostBudget);
-            hasRootDot = DnsDots.Contains(dnsHost[^1]);
+            Host = ReadDnsHost(endpoint, dnsHost, hostBudget);
         }
-        ValidatePath(path);
-
-        // IdnHost can expand IDN labels. All remaining target components are already ASCII.
-        try
+        else
         {
-            Host = endpoint.IdnHost;
+            Host = ReadAsciiHost(endpoint);
         }
-        catch (UriFormatException)
-        {
-            throw Invalid();
-        }
-        if (!Ascii.IsValid(Host))
-            throw Invalid();
         if (Host.Length > hostBudget)
             throw Limit();
-        // IDN conversion can erase a label made entirely of ignored characters.
-        // Accept a final root dot only when it comes from a configured separator.
-        if (hostType == UriHostNameType.Dns &&
-            (Uri.CheckHostName(Host) is not (UriHostNameType.Dns or UriHostNameType.IPv4) ||
-             hasRootDot != Host.EndsWith('.')))
-            throw Invalid();
         Authority = (ipv6 ? $"[{Host}]" : Host) + portSuffix;
         Target = $"{endpoint.Scheme}://{Authority}{separator}{path}";
     }
@@ -98,6 +86,84 @@ internal sealed class Endpoint
     internal string Target { get; }
     internal bool UseTls { get; }
 
+    private static string ReadAsciiHost(Uri endpoint)
+    {
+        try
+        {
+            string host = endpoint.IdnHost;
+            if (Ascii.IsValid(host))
+                return host;
+        }
+        catch (UriFormatException)
+        {
+            throw Invalid();
+        }
+        throw Invalid();
+    }
+
+    private static string ReadDnsHost(Uri endpoint, ReadOnlySpan<char> configured, int hostBudget)
+    {
+        RequireDnsHostRoom(configured, hostBudget);
+        bool hasRootDot = !configured.IsEmpty && DnsDots.Contains(configured[^1]);
+        string host = ReadAsciiHost(endpoint);
+        if (host.EndsWith('.') != hasRootDot)
+            throw Invalid();
+
+        ReadOnlySpan<char> name = hasRootDot ? host.AsSpan(0, host.Length - 1) : host.AsSpan();
+        if (hasRootDot)
+            configured = configured[..^1];
+        // Each separator becomes a label-length octet. Count the first length octet and the root.
+        if (name.Length + 2 > MaxDnsWireBytes)
+            throw Invalid();
+        while (true)
+        {
+            int dot = name.IndexOf('.');
+            int configuredDot = configured.IndexOfAny(DnsDots);
+            // IDN conversion can erase a label made entirely of ignored characters.
+            if ((dot < 0) != (configuredDot < 0))
+                throw Invalid();
+
+            ReadOnlySpan<char> label = dot < 0 ? name : name[..dot];
+            ReadOnlySpan<char> originalLabel = configuredDot < 0 ? configured : configured[..configuredDot];
+            // An ASCII IDN spelling must pass validation as supplied, apart from case.
+            if (originalLabel.StartsWith(AsciiIdnPrefix, StringComparison.OrdinalIgnoreCase) &&
+                Ascii.IsValid(originalLabel) && !originalLabel.Equals(label, StringComparison.OrdinalIgnoreCase))
+                throw Invalid();
+            ValidateDnsLabel(label);
+            if (dot < 0)
+                return host;
+            name = name[(dot + 1)..];
+            configured = configured[(configuredDot + 1)..];
+        }
+    }
+
+    private static void ValidateDnsLabel(ReadOnlySpan<char> label)
+    {
+        if (label.IsEmpty || label.Length > MaxDnsLabelBytes ||
+            !char.IsAsciiLetterOrDigit(label[0]) || !char.IsAsciiLetterOrDigit(label[^1]))
+            throw Invalid();
+        foreach (char c in label)
+        {
+            if (!char.IsAsciiLetterOrDigit(c) && c != '-')
+                throw Invalid();
+        }
+        if (!label.StartsWith(AsciiIdnPrefix, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        // Uri can leave an ASCII IDN label as supplied, even when it is malformed.
+        try
+        {
+            string unicode = Idn.GetUnicode(label.ToString());
+            if (!Ascii.IsValid(unicode) && label.Equals(Idn.GetAscii(unicode), StringComparison.OrdinalIgnoreCase))
+                return;
+        }
+        catch (ArgumentException)
+        {
+            throw Invalid();
+        }
+        throw Invalid();
+    }
+
     private static void RequireDnsHostRoom(ReadOnlySpan<char> host, int remaining)
     {
         // Uri bounds each DNS label. ASCII labels retain their length. A non-ASCII label can
@@ -106,6 +172,8 @@ internal sealed class Endpoint
         {
             int dot = host.IndexOfAny(DnsDots);
             ReadOnlySpan<char> label = dot < 0 ? host : host[..dot];
+            if (label.IsEmpty)
+                throw Invalid();
             remaining -= Ascii.IsValid(label) ? label.Length : 1;
             if (dot < 0)
                 break;

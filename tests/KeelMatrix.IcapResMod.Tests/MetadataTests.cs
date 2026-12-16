@@ -98,11 +98,14 @@ public sealed class MetadataTests
 
     [Theory]
     [InlineData("icap://SERVER.example", "icap://server.example", "/some%2Fpath?search=")]
+    [InlineData("icap://LOCALHOST", "icap://localhost", "/some%2Fpath?search=")]
+    [InlineData("icaps://1-icap.example:11344", "icaps://1-icap.example:11344", "/?search=")]
     [InlineData("icap://example.com:001344", "icap://example.com:1344", "?search=")]
     [InlineData("icap://bücher.example", "icap://xn--bcher-kva.example", "/some%2Fpath?search=")]
     [InlineData("icaps://bücher.example:443", "icaps://xn--bcher-kva.example:443", "/?search=")]
     [InlineData("icap://xn--bcher-kva.example.", "icap://xn--bcher-kva.example.", "/some%2Fpath?search=")]
     [InlineData("icaps://xn--bcher-kva.example:443", "icaps://xn--bcher-kva.example:443", "?search=")]
+    [InlineData("icaps://XN--BCHER-KVA.EXAMPLE:443", "icaps://xn--bcher-kva.example:443", "?search=")]
     [InlineData("icaps://bücher\u3002example\uff61:00443", "icaps://xn--bcher-kva.example.:443", "/%2e/x%2fy?search=")]
     [InlineData("icap://example.net.", "icap://example.net.", "?search=")]
     [InlineData("icap://ａｂ\u3002example", "icap://ab.example", "/?search=")]
@@ -127,6 +130,8 @@ public sealed class MetadataTests
         var canceled = new CancellationToken(canceled: true);
         var endpoint = new Endpoint(uri, settings.Limits);
         string authority = normalized[(normalized.IndexOf("://", StringComparison.Ordinal) + 3)..];
+        int explicitPort = new Uri(normalized).Port;
+        Assert.Equal(explicitPort == -1 ? 1344 : explicitPort, endpoint.Port);
         if (authority.StartsWith('['))
             Assert.Equal(authority[1..authority.IndexOf(']')], endpoint.Host);
         else
@@ -178,6 +183,88 @@ public sealed class MetadataTests
     }
 
     [Theory]
+    [InlineData("icap", '.', false)]
+    [InlineData("icap", '.', true)]
+    [InlineData("icap", '\u3002', true)]
+    [InlineData("icaps", '.', false)]
+    [InlineData("icaps", '.', true)]
+    [InlineData("icaps", '\uff0e', false)]
+    [InlineData("icaps", '\uff61', true)]
+    public void CompleteDnsNameFitsInTheWireLimit(string scheme, char dot, bool explicitRoot)
+    {
+        string suffix = explicitRoot ? dot.ToString() : "";
+        string prefix = string.Join(dot, new string('a', 63), new string('b', 63), new string('c', 63));
+        string port = scheme == "icaps" ? ":11344" : "";
+        Uri Service(string name) => new($"{scheme}://{name}{suffix}{port}/%2e/adapt?q=%25");
+
+        _ = new IcapResModClient(Service(prefix + dot + new string('d', 61))); // 255 wire octets
+        var oneOver = Service(prefix + dot + new string('d', 62));
+        Assert.Throws<ArgumentException>("endpoint", () => new IcapResModClient(oneOver));
+
+        var longer = Service(string.Join(dot, Enumerable.Repeat(new string('a', 63), 6)));
+        Assert.Throws<ArgumentException>("endpoint", () => new IcapResModClient(longer));
+    }
+
+    [Theory]
+    [InlineData("icap", '.', "", "bücher", "xn--bcher-kva")]
+    [InlineData("icaps", '\u3002', "\uff61", "BÜCHER", "xn--bcher-kva")]
+    [InlineData("icap", '\uff0e', "", "a\u200eb", "ab")]
+    [InlineData("icaps", '\uff61', ".", "a\u200eb", "ab")]
+    public void DnsWireLimitUsesTheNormalizedName(string scheme, char dot, string root, string unicode, string ascii)
+    {
+        string prefix = string.Join(dot, new string('a', 63), new string('b', 63), new string('c', 63));
+        string port = scheme == "icaps" ? ":11344" : ":1344";
+        Uri Service(string label, int tailLength) => new($"{scheme}://{prefix}{dot}{label}{dot}{new string('d', tailLength)}{root}{port}/adapt");
+        int exactTailLength = 60 - ascii.Length; // 253 text octets without the root dot
+
+        foreach (string label in new[] { unicode, ascii })
+        {
+            _ = new IcapResModClient(Service(label, exactTailLength));
+            var oneOver = Service(label, exactTailLength + 1);
+            Assert.Throws<ArgumentException>("endpoint", () => new IcapResModClient(oneOver));
+        }
+    }
+
+    [Theory]
+    [InlineData("icap", "")]
+    [InlineData("icaps", ".")]
+    public void DnsLabelLimitUsesTheNormalizedLabel(string scheme, string root)
+    {
+        Uri Service(string host) => new($"{scheme}://{host}{root}:11344/adapt");
+        var ascii = Service(new string('a', 63));
+        var unicode = Service(new string('a', 55) + "ü"); // 63 octets in Punycode
+        _ = new IcapResModClient(ascii);
+        _ = new IcapResModClient(unicode);
+
+        var longAscii = Service(new string('a', 64));
+        var longUnicode = Service(new string('a', 56) + "ü");
+        Assert.Throws<ArgumentException>("endpoint", () => new IcapResModClient(longAscii));
+        Assert.Throws<ArgumentException>("endpoint", () => new IcapResModClient(longUnicode));
+    }
+
+    [Theory]
+    [InlineData("xn--.example")]
+    [InlineData("xn--a.example")]
+    [InlineData("example.XN--A.")]
+    [InlineData("xn--abc-.example")]
+    [InlineData("xn--abc-\u3002bücher.example")]
+    [InlineData("xn--ab-5da.example")] // Noncanonical encoding of "a\u00adb", which maps to "ab".
+    [InlineData("bücher\u3002xn--ab-5da.example")]
+    public void InvalidAsciiIdnLabelsAreRejectedDuringConstruction(string host)
+    {
+        foreach (string authority in new[] { "icap://", "icaps://" })
+        {
+            var uri = new Uri($"{authority}{host}:11344/%2e/adapt?q=%25");
+            Assert.Throws<ArgumentException>("endpoint", () => new IcapResModClient(uri));
+        }
+    }
+
+    [Theory]
+    [InlineData("example-.net")]
+    [InlineData("example.-net")]
+    [InlineData("example.net-")]
+    [InlineData("example.ｅｎｄ－")]
+    [InlineData("a_b.example")]
     [InlineData("\u200e")]
     [InlineData("\u200f")]
     [InlineData("\u202a\u202c")]
@@ -189,12 +276,25 @@ public sealed class MetadataTests
     [InlineData("a\uff61\u200f")]
     [InlineData("a.\u200e.")]
     [InlineData("a\uff0fb.example")]
-    public void MalformedIdnIsAnInvalidEndpointArgument(string host)
+    public void MalformedDnsNameIsAnInvalidEndpointArgument(string host)
     {
         foreach (string scheme in new[] { "icap", "icaps" })
         {
             var uri = new Uri($"{scheme}://{host}:1344/%2e/adapt?q=%25");
             Assert.Throws<ArgumentException>("endpoint", () => new IcapResModClient(uri));
+        }
+    }
+
+    [Theory]
+    [InlineData("example..net")]
+    [InlineData("example\u3002.net")]
+    [InlineData("example.net..")]
+    public void RawEmptyLabelDoesNotFormAServiceEndpoint(string host)
+    {
+        foreach (string scheme in new[] { "icap", "icaps" })
+        {
+            if (Uri.TryCreate($"{scheme}://{host}:11344/adapt", UriKind.Absolute, out Uri? uri))
+                Assert.Throws<ArgumentException>("endpoint", () => new IcapResModClient(uri));
         }
     }
 

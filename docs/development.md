@@ -23,6 +23,8 @@ Use `artifacts/packages` after strict packaging. The consumer script creates an 
 
 Public pushes and pull requests run validation. Before the icon is present those runs produce diagnostic packages without an icon. Once it is present they use strict packaging. Manual diagnostic validation requires the pre-icon input, and the tag workflow requires strict packaging plus [finalized installation instructions](#validate-the-finalized-installation-instructions), a dated changelog entry and a matching tag and package version.
 
+The endpoint tests check DNS label and wire-length boundaries after normalization, ASCII IDN validation and request framing for both operations. They use synthetic names without DNS queries. See [ICAP exchanges](exchanges.md) for the endpoint contract.
+
 ## Validate the finalized installation instructions
 
 Use one top-level `## Install` heading in each README. Put the exact `dotnet add package` command for the evaluated package ID and version on its own in a closed `bash` code fence within that section. Use Markdown and complete HTML comments. The tag validation checks both source READMEs before packaging, then checks the README in the actual package before NuGet authentication.

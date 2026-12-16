@@ -16,7 +16,7 @@ var result = await client.AdaptAsync(
     IcapResModRequest.ForBinaryContent(), input, adaptedDestination, cancellationToken);
 ```
 
-Use distinct caller-owned streams and a trusted service URI. DNS names must remain valid after IDN conversion. Use IPv6 literals without zone identifiers. ICAP 204 returns `NoModification` with the destination untouched. ICAP 200 returns `Modified` after the dechunked adapted body has been written. Either result can leave input unread. HEAD, HTTP 204, HTTP 205 and HTTP 304 use header-only framing. Treat partial output as invalid after errors or cancellation, and apply your application's policy to every outcome.
+Use distinct caller-owned streams and a trusted service URI. The constructor checks DNS label and wire-length limits after IDN conversion and validates internationalized labels supplied as ASCII. Use IPv6 literals without zone identifiers. ICAP 204 returns `NoModification` with the destination untouched. ICAP 200 returns `Modified` after the dechunked adapted body has been written. Either result can leave input unread. HEAD, HTTP 204, HTTP 205 and HTTP 304 use header-only framing. Treat partial output as invalid after errors or cancellation, and apply your application's policy to every outcome.
 
 Successful results report exact byte counts. An early final reply stops the upload. If the pending input read throws, `IcapExchangeException` reports an `Input` failure and counts only completed reads. Caller cancellation and deadlines have their own results.
 
