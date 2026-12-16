@@ -147,11 +147,30 @@ internal static class TransportChecks
         using var suppliedIntermediate = TlsCertificates.IssueIntermediate(authority);
         using var suppliedLeaf = TlsCertificates.Issue(suppliedIntermediate, server: true, IPAddress.Loopback, issuerUrl: issuerUrl);
         using var publicSuppliedIntermediate = X509CertificateLoader.LoadCertificate(suppliedIntermediate.RawData);
-        var complete = SslStreamCertificateContext.Create(suppliedLeaf, [publicSuppliedIntermediate], offline: true);
-        if (complete.IntermediateCertificates.Count != 1)
-            throw new InvalidOperationException("The complete TLS fixture must send its intermediate.");
-        await CheckTlsAsync(suppliedLeaf, SslProtocols.Tls12, expectedSuccess: true, token, serverContext: complete);
-        CheckNoIssuerConnection();
+        try
+        {
+            var complete = SslStreamCertificateContext.Create(suppliedLeaf, [publicSuppliedIntermediate], offline: true);
+            // The Windows context can contain the root alongside the intermediate.
+            if (!complete.IntermediateCertificates.Any(certificate =>
+                    certificate.RawDataMemory.Span.SequenceEqual(publicSuppliedIntermediate.RawDataMemory.Span)))
+                throw new InvalidOperationException("The complete TLS fixture lacks the configured intermediate.");
+            await CheckTlsAsync(suppliedLeaf, SslProtocols.Tls12, expectedSuccess: true, token, serverContext: complete);
+            CheckNoIssuerConnection();
+        }
+        finally
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                // Schannel's certificate context can populate either intermediate store.
+                foreach (var location in new[] { StoreLocation.LocalMachine, StoreLocation.CurrentUser })
+                {
+                    using var store = new X509Store(StoreName.CertificateAuthority, location);
+                    store.Open(OpenFlags.ReadWrite | OpenFlags.OpenExistingOnly);
+                    store.Remove(publicSuppliedIntermediate);
+                    store.Remove(authority);
+                }
+            }
+        }
         Console.WriteLine("Checked TLS issuer availability with a fresh missing chain and a complete chain, without issuer connections.");
 
         void CheckNoIssuerConnection()
