@@ -7,34 +7,38 @@ if ($Tag -cnotmatch '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$' -or $Tag -cne 
     throw 'The release tag must be v followed by the evaluated suffix-free package version.'
 }
 
-$content = Get-Content (Join-Path $repo CHANGELOG.md) -Raw
-$escapedVersion = [regex]::Escape($Version)
-$entries = [regex]::Matches($content, '(?m)^## \[([^\]]+)\](?: - ([0-9]{4}-[0-9]{2}-[0-9]{2}))?\r?$')
-$releaseEntries = @($entries | Where-Object { $_.Groups[1].Value -cne 'Unreleased' })
-if ($releaseEntries.Count -eq 0 -or $releaseEntries[0].Groups[1].Value -cne $Version -or
-    ([regex]::Matches($content, "(?m)^## \[$escapedVersion\](?: - .*)?\r?$")).Count -ne 1) {
-    throw 'The changelog must have one topmost dated entry for the tagged version.'
-}
+$content = Get-Content -LiteralPath (Join-Path $repo CHANGELOG.md) -Raw
+$sections = [regex]::Matches($content, '(?m)^ {0,3}##[ \t]+([^\r\n]+)\r?$')
+$release = $null
+foreach ($section in $sections) {
+    $heading = $section.Groups[1].Value.Trim()
+    $offset = $section.Index + $section.Length
+    $next = $sections | Where-Object Index -gt $section.Index | Select-Object -First 1
+    $end = if ($next) { $next.Index } else { $content.Length }
+    $notes = $content.Substring($offset, $end - $offset).Trim()
+    if ($heading -ceq '[Unreleased]' -and !$notes -and !$release) { continue }
+    if ($heading -cnotmatch '^\[((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))\] - (\d{4}-\d{2}-\d{2})$') {
+        throw 'Changelog release headings must identify a version and an exact release date.'
+    }
+    $sectionVersion = $Matches[1]
+    if (!$release -and $sectionVersion -cne $Version -or $release -and $sectionVersion -ceq $Version) {
+        throw 'The changelog must have one topmost dated entry for the tagged version.'
+    }
+    if ($sectionVersion -cne $Version) { continue }
 
-$date = [datetime]::MinValue
-if (![datetime]::TryParseExact($releaseEntries[0].Groups[2].Value, 'yyyy-MM-dd',
-        [cultureinfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref] $date) -or
-    $date -gt [datetime]::UtcNow.Date) {
-    throw 'The changelog release date must be a valid date on or before today.'
+    $date = [datetime]::MinValue
+    if (![datetime]::TryParseExact($Matches[2], 'yyyy-MM-dd', [cultureinfo]::InvariantCulture,
+            [Globalization.DateTimeStyles]::None, [ref] $date) -or $date -gt [datetime]::UtcNow.Date) {
+        throw 'The changelog release date must be a valid date on or before today.'
+    }
+    if ($notes -notmatch '(?m)^\s*[-*] \S' -or
+        $notes -match '(?im)^\s*[-*] (?:planned|pending|to do)\b|\b(?:TBD|unreleased|unpublished|coming soon)\b|\b(?:release|publication) (?:is )?(?:pending|planned)\b|\bplanned for (?:the )?(?:first )?release\b|\bnot yet (?:been )?(?:published|released)\b') {
+        throw 'The release entry must contain finalized change notes.'
+    }
+    $release = $section
 }
+if (!$release) { throw 'The changelog must identify the dated target release.' }
 
-$next = [regex]::Match($content.Substring($releaseEntries[0].Index + $releaseEntries[0].Length), '(?m)^## ')
-$body = $content.Substring($releaseEntries[0].Index + $releaseEntries[0].Length)
-if ($next.Success) { $body = $body.Substring(0, $next.Index) }
-if ($body -notmatch '(?m)^- \S') { throw 'The release entry must contain change notes.' }
-if ($entries[0].Groups[1].Value -ceq 'Unreleased' -and
-    $content.Substring($entries[0].Index + $entries[0].Length,
-        $releaseEntries[0].Index - $entries[0].Index - $entries[0].Length).Trim()) {
-    throw 'Move the unreleased changes into the dated entry before publishing.'
-}
-
-$readme = Get-Content (Join-Path $repo README.md) -Raw
-if ($readme -match 'Status-Unreleased|Installation \(Coming Soon\)|currently under active development' -or
-    !$readme.Contains("dotnet add package KeelMatrix.IcapResMod --version $Version")) {
-    throw 'Finalize the first-release README and verify its install command.'
+foreach ($path in 'README.md', 'src/KeelMatrix.IcapResMod/README.md') {
+    & "$PSScriptRoot/Test-ReadmeInstall.ps1" -Readme (Get-Content -LiteralPath (Join-Path $repo $path) -Raw) -Version $Version -Finalized
 }

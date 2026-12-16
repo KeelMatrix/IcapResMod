@@ -2,6 +2,7 @@
 param(
     [Parameter(Mandatory)][string] $Version,
     [switch] $PreIcon,
+    [switch] $Finalized,
     [ValidateSet('net10.0', 'net11.0')][string] $ConsumerFramework = 'net10.0'
 )
 
@@ -17,7 +18,7 @@ try {
     if ($PreIcon) { $arguments += '-p:PackageIcon=' }
 
     dotnet @arguments
-    & "$PSScriptRoot/Test-Package.ps1" -PackageDirectory $destination -Version $Version -PreIcon:$PreIcon
+    & "$PSScriptRoot/Test-Package.ps1" -PackageDirectory $destination -Version $Version -PreIcon:$PreIcon -Finalized:$Finalized
     & "$PSScriptRoot/Test-Consumer.ps1" -PackageDirectory $destination -Version $Version -ConsumerFramework $ConsumerFramework
 }
 finally { Pop-Location }

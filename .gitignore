@@ -13,3 +13,10 @@ TestResults/
 .env
 .env.*
 keelmatrix.telemetry.json
+
+*.nupkg
+*.snupkg
+coverage*.xml
+coverage*.json
+*.coverage
+*.coveragexml

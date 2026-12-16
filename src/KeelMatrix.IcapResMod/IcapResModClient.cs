@@ -11,6 +11,7 @@ public sealed partial class IcapResModClient
     private readonly Endpoint endpoint;
     private readonly IcapResModClientOptions options;
     private readonly Action completed;
+    private readonly Func<TcpClient> createTcpClient;
 
     /// <summary>Validates the endpoint and options without connecting.</summary>
     public IcapResModClient(Uri endpoint, IcapResModClientOptions? options = null)
@@ -18,12 +19,14 @@ public sealed partial class IcapResModClient
     {
     }
 
-    internal IcapResModClient(Uri endpoint, IcapResModClientOptions? options, Action completed)
+    internal IcapResModClient(Uri endpoint, IcapResModClientOptions? options, Action completed,
+        Func<TcpClient>? createTcpClient = null)
     {
         this.completed = completed;
-        this.endpoint = new Endpoint(endpoint);
+        this.createTcpClient = createTcpClient ?? (static () => new TcpClient());
         this.options = options ?? new IcapResModClientOptions();
         this.options.Validate();
+        this.endpoint = new Endpoint(endpoint, this.options.Limits);
         if (this.options.ClientCertificate is not null && !this.endpoint.UseTls)
             throw new ArgumentException("A client certificate requires an ICAPS endpoint.", nameof(options));
     }
@@ -67,12 +70,14 @@ public sealed partial class IcapResModClient
         CancellationToken callerToken)
     {
         var progress = new Progress();
-        using var tcp = new TcpClient { NoDelay = true };
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(callerToken);
         deadline.CancelAfter(options.OperationTimeout);
-        using var abort = deadline.Token.Register(static state => ((TcpClient)state!).Dispose(), tcp);
         try
         {
+            deadline.Token.ThrowIfCancellationRequested();
+            using var tcp = createTcpClient();
+            tcp.Client.NoDelay = true;
+            using var abort = deadline.Token.Register(static state => ((TcpClient)state!).Dispose(), tcp);
             using Stream stream = await ConnectAsync(tcp, progress, deadline.Token).ConfigureAwait(false);
             var reader = new WireReader(stream, options.Limits);
             var framing = new ResponseFraming(reader, options.Limits, progress);
@@ -80,7 +85,7 @@ public sealed partial class IcapResModClient
             deadline.Token.ThrowIfCancellationRequested();
             return result;
         }
-        catch (Exception ex) when (ex is ExchangeFault or OperationCanceledException)
+        catch (Exception ex) when (ex is ExchangeFault or OperationCanceledException or SocketException or ObjectDisposedException)
         {
             var fault = ex as ExchangeFault;
             IcapExchangeStage stage = fault?.Stage ?? progress.Stage;

@@ -29,6 +29,8 @@ jobs:
         shell: pwsh
         env:
           KEELMATRIX_TEST_TRUST: "1"
+          KEELMATRIX_CONSUMER_TEST_TRUST: "1"
+          NUGET_PACKAGES: ${{ runner.temp }}/icap-packages
         run: ./scripts/validate.ps1 -ReleaseTag $env:GITHUB_REF_NAME
       - name: Authenticate to NuGet.org
         id: nuget-login

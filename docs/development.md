@@ -6,8 +6,21 @@ Use .NET SDK 10.0.404 for the solution. Set `KEELMATRIX_NO_TELEMETRY=1` before d
 pwsh -NoProfile -File scripts/validate.ps1
 ```
 
-The validation restores locked dependencies with auditing, builds Release, checks code formatting, tests synthetic ICAP exchanges, runs the loopback example, packs both intended archives, and checks their exact contents and source commit. The isolated package consumer uses the new package and the public Telemetry dependency. To test the consumer on .NET 11, install a serviced .NET 11 SDK and pass `-ConsumerFramework net11.0`.
+The validation restores locked dependencies with auditing, builds Release, checks code formatting, tests synthetic ICAP exchanges, packs both intended archives, runs the package-backed loopback example, and checks their exact contents and source commit. The isolated package consumer uses the new package and the public Telemetry dependency. To test the consumer on .NET 11, install a serviced .NET 11 SDK and pass `-ConsumerFramework net11.0`.
 
-Before the icon is available, `-PreIcon` writes diagnostic packages to `artifacts/pre-icon`. They do not contain the release icon. The release workflow uses the strict package gate and requires a dated changelog entry and a matching tag and version. The CI workflow supports an explicit pre-icon diagnostic run through `workflow_dispatch`.
+## Run the package example
 
-The TLS tests reject untrusted certificates by default. The isolated trust-store test adds and removes a synthetic test CA in the current user's trust store. It runs with `KEELMATRIX_TEST_TRUST=1` on a disposable Linux runner. Tests never need external ICAP services.
+Install PowerShell 7 and .NET SDK 10.0.404 to build the solution. The isolated consumer uses the newest installed stable SDK for the requested .NET 10 or .NET 11 target. Install a serviced .NET 11 SDK for the .NET 11 consumer. From the repository root before the release icon is available:
+
+```powershell
+pwsh -NoProfile -File scripts/validate.ps1 -PreIcon
+pwsh -NoProfile -File scripts/Test-Consumer.ps1 -PackageDirectory artifacts/pre-icon -Version 0.1.0
+```
+
+Use `artifacts/packages` after strict packaging. The consumer script creates an isolated project and cache, resolves the built artifact by package reference and restores its shared dependency from NuGet.org. It exercises ICAP 200 and 204, original-input retention, cancellation and ICAPS rejection of an untrusted certificate. Pass `-ConsumerFramework net11.0` for .NET 11. The solution's loopback project is used to check source compilation during development.
+
+Public pushes and pull requests run validation. Before the icon is present those runs produce diagnostic packages without an icon. Once it is present they use strict packaging. Manual diagnostic validation requires the pre-icon input, and the tag workflow requires strict packaging plus finalized installation instructions, a dated changelog entry and a matching tag and package version.
+
+Trusted TLS consumer tests run on disposable Windows, Linux and macOS hosts using a synthetic CA. They cover TLS 1.2 on all three and TLS 1.3 on Windows and Linux. Linux also tests hostname and expiry checks and mTLS. The fixture adds and removes its CA with the host trust tools only when `KEELMATRIX_CONSUMER_TEST_TRUST=1`. The source-level Linux trust test uses `KEELMATRIX_TEST_TRUST=1`. All peers are on loopback.
+
+`Directory.Packages.props` contains the direct versions. The net8.0 package depends on the reviewed, NuGet.org-signed Telemetry 0.1.1 asset. Telemetry 0.1.2 also has no net8.0 NuGet dependencies. Its documented dependency update concerns the unused netstandard2.0 asset. The exact constraint preserves the reviewed runtime build and can produce a NuGet version conflict if the application references a different Telemetry version. Analyzer and test packages do not ship with the library.

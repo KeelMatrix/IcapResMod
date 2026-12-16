@@ -26,7 +26,7 @@ public enum IcapFailureKind
 /// <summary>The operation stage associated with failure and cancellation.</summary>
 public enum IcapExchangeStage
 {
-    /// <summary>Name resolution or TCP connection.</summary>
+    /// <summary>Socket setup, name resolution or TCP connection.</summary>
     Connect,
     /// <summary>TLS negotiation.</summary>
     Tls,

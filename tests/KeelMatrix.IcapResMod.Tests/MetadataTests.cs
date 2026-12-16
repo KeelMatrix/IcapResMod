@@ -70,4 +70,77 @@ public sealed class MetadataTests
             Assert.Equal(IcapFailureKind.Limit, (await Assert.ThrowsAsync<IcapExchangeException>(async () => await operation)).Kind);
         await server;
     }
+
+    [Theory]
+    [InlineData(128, 512, 0)]
+    [InlineData(128, 512, 1)]
+    [InlineData(512, 132, 0)]
+    [InlineData(512, 132, 1)]
+    public async Task OutboundRequestLineUsesExactLineAndBlockBudgets(int line, int block, int extra)
+    {
+        var options = new IcapResModClientOptions
+        {
+            Limits = new() { MaxLineBytes = line, MaxHttpHeaderBytes = block }
+        };
+        var client = new IcapResModClient(new Uri("icap://localhost/adapt"), options);
+        using var output = new MemoryStream();
+        var metadata = new IcapHttpRequest(new string('M', 117 + extra), "/", "HTTP/1.1", IcapHeaders.Empty);
+        var request = IcapResModRequest.ForBinaryContent(0) with { OriginalRequest = metadata };
+        var canceled = new CancellationToken(canceled: true);
+
+        if (extra == 0)
+            await Assert.ThrowsAsync<IcapExchangeCanceledException>(() => client.AdaptAsync(request, Stream.Null, output, canceled));
+        else
+            await Assert.ThrowsAsync<ArgumentException>(() => client.AdaptAsync(request, Stream.Null, output, canceled));
+    }
+
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 0)]
+    [InlineData(false, 1)]
+    [InlineData(true, 1)]
+    public async Task EndpointRequestLinesEnforceTheExactLimit(bool optionsExchange, int extra)
+    {
+        const int limit = 128;
+        const string baseUri = "icap://localhost/path?search=";
+        var uri = new Uri(baseUri + new string('a', limit - baseUri.Length - "OPTIONS  ICAP/1.0".Length + extra));
+        var settings = new IcapResModClientOptions { Limits = new() { MaxLineBytes = limit } };
+        if (extra != 0)
+        {
+            Assert.Throws<ArgumentException>(() => new IcapResModClient(uri, settings));
+            return;
+        }
+
+        var client = new IcapResModClient(uri, settings);
+        var canceled = new CancellationToken(canceled: true);
+        using var output = new MemoryStream();
+        Task exchange = optionsExchange ? client.GetServiceOptionsAsync(canceled) :
+            client.AdaptAsync(IcapResModRequest.ForBinaryContent(0), Stream.Null, output, canceled);
+        await Assert.ThrowsAsync<IcapExchangeCanceledException>(() => exchange);
+    }
+
+    [Fact]
+    public async Task OversizedCallerStringsAreRejectedWithoutProportionalCopies()
+    {
+        var options = new IcapResModClientOptions { Limits = new() { MaxLineBytes = 128 } };
+        var client = new IcapResModClient(new Uri("icap://localhost/adapt"), options);
+        string huge = new('M', 2 * 1024 * 1024);
+        var request = IcapResModRequest.ForBinaryContent(0) with
+        {
+            OriginalRequest = new(huge, "/", "HTTP/1.1", IcapHeaders.Empty)
+        };
+        using var output = new MemoryStream();
+        var canceled = new CancellationToken(canceled: true);
+        await Assert.ThrowsAsync<ArgumentException>(() => client.AdaptAsync(request, Stream.Null, output, canceled));
+
+        var service = new Uri("icap://localhost/adapt?query=" + new string('a', 40_000));
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        Task adaptation = client.AdaptAsync(request, Stream.Null, output, canceled);
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        await Assert.ThrowsAsync<ArgumentException>(() => adaptation);
+        Assert.InRange(bytes, 0, 64 * 1024);
+        before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Throws<ArgumentException>(() => new IcapResModClient(service, options));
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 64 * 1024);
+    }
 }

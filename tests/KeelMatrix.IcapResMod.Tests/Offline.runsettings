@@ -1,0 +1,7 @@
+<RunSettings>
+  <RunConfiguration>
+    <EnvironmentVariables>
+      <KEELMATRIX_NO_TELEMETRY>1</KEELMATRIX_NO_TELEMETRY>
+    </EnvironmentVariables>
+  </RunConfiguration>
+</RunSettings>

@@ -3,25 +3,23 @@ using System.Text;
 
 namespace KeelMatrix.IcapResMod;
 
-internal sealed record AdaptationRequest(byte[] Icap, byte[]? Request, byte[] Response);
+internal sealed record AdaptationRequest(byte[] Icap, byte[]? Request, byte[] Response, bool HasBody);
 
 internal static class RequestFraming
 {
     internal static byte[] Options(Endpoint endpoint, IcapProtocolLimits limits)
     {
-        string[] lines =
-        [
-            $"OPTIONS {endpoint.Target} ICAP/1.0",
-            $"Host: {endpoint.Authority}",
-            "Encapsulated: null-body=0"
-        ];
-        return Encode(lines, limits.MaxLineBytes, limits.MaxIcapHeaderBytes, limits.MaxIcapHeaderFields);
+        var block = new HeaderBlock(limits.MaxLineBytes, limits.MaxIcapHeaderBytes, limits.MaxIcapHeaderFields);
+        block.Add($"OPTIONS {endpoint.Target} ICAP/1.0");
+        block.Add("Host: ", endpoint.Authority);
+        block.Add("Encapsulated: null-body=0");
+        return block.Encode();
     }
 
     internal static AdaptationRequest Adapt(Endpoint endpoint, IcapResModRequest request, IcapResModClientOptions options)
     {
-        if (request.ContentLength < 0 || request.ContentLength > options.MaxInputBytes)
-            throw new ArgumentOutOfRangeException(nameof(request), "Content length is outside the configured input limit.");
+        if (request.ContentLength < 0)
+            throw new ArgumentOutOfRangeException(nameof(request), "Content length cannot be negative.");
         if (request.PreviewBytes is < 0 or > 65536)
             throw new ArgumentOutOfRangeException(nameof(request), "Preview must be between 0 and 65,536 bytes.");
 
@@ -32,75 +30,64 @@ internal static class RequestFraming
         if (request.OriginalRequest is { } httpRequest)
         {
             ArgumentNullException.ThrowIfNull(httpRequest.Target);
-            if (httpRequest.Method is null || !WireSyntax.IsToken(httpRequest.Method) ||
-                httpRequest.Target.Length == 0 || httpRequest.Target.Length > limits.MaxLineBytes ||
-                httpRequest.Target.Any(c => c is <= ' ' or >= '\u007f') || !IsHttpVersion(httpRequest.Version))
+            var requestBlock = HttpBlock(limits);
+            if (httpRequest.Method is null || !IsHttpVersion(httpRequest.Version) ||
+                httpRequest.Target.Length == 0)
                 throw new ArgumentException("Invalid original HTTP request metadata.", nameof(request));
 
-            original = HttpBlock($"{httpRequest.Method} {httpRequest.Target} {httpRequest.Version}",
-                httpRequest.Headers, null, limits);
+            requestBlock.RequireRoom((long)httpRequest.Method.Length + httpRequest.Target.Length + httpRequest.Version.Length + 2);
+            if (!WireSyntax.IsToken(httpRequest.Method) || httpRequest.Target.Any(c => c is <= ' ' or >= '\u007f'))
+                throw new ArgumentException("Invalid original HTTP request metadata.", nameof(request));
+
+            requestBlock.Add($"{httpRequest.Method} {httpRequest.Target} {httpRequest.Version}");
+            requestBlock.AddFields(httpRequest.Headers, icap: false);
+            original = requestBlock.Encode();
         }
 
         var response = request.Response;
-        if (!IsHttpVersion(response.Version) || response.StatusCode is < 100 or > 599 ||
-            response.ReasonPhrase is null || response.ReasonPhrase.Length > limits.MaxLineBytes ||
-            !WireSyntax.IsFieldValue(response.ReasonPhrase))
+        var responseBlock = HttpBlock(limits);
+        if (!IsHttpVersion(response.Version) || response.StatusCode is < 100 or > 599 || response.ReasonPhrase is null)
             throw new ArgumentException("Invalid original HTTP response metadata.", nameof(request));
 
-        byte[] responseBlock = HttpBlock(
-            FormattableString.Invariant($"{response.Version} {response.StatusCode:D3} {response.ReasonPhrase}"),
-            response.Headers, request.ContentLength, limits);
+        responseBlock.RequireRoom(13L + response.ReasonPhrase.Length);
+        if (!WireSyntax.IsFieldValue(response.ReasonPhrase))
+            throw new ArgumentException("Invalid original HTTP response metadata.", nameof(request));
+
+        var body = ResponseBody.For(request.OriginalRequest?.Method, response.StatusCode);
+        if (body == ResponseBodyKind.Unsupported)
+            throw new ArgumentException("Informational responses and successful CONNECT responses are unsupported.", nameof(request));
+        if (body == ResponseBodyKind.NoContent && request.ContentLength > 0)
+            throw new ArgumentException("This HTTP response cannot declare a positive content length.", nameof(request));
+        if (body == ResponseBodyKind.Payload && request.ContentLength > options.MaxInputBytes)
+            throw new ArgumentOutOfRangeException(nameof(request), "Content length is outside the configured input limit.");
+
+        responseBlock.Add(FormattableString.Invariant($"{response.Version} {response.StatusCode:D3} {response.ReasonPhrase}"));
+        if (body != ResponseBodyKind.NoContent && request.ContentLength is long length)
+            responseBlock.Add("Content-Length: ", length.ToString(CultureInfo.InvariantCulture));
+        responseBlock.AddFields(response.Headers, icap: false);
+        byte[] encodedResponse = responseBlock.Encode();
         int responseOffset = original?.Length ?? 0;
-        int bodyOffset = responseOffset + responseBlock.Length;
-        string sections = FormattableString.Invariant($"res-hdr={responseOffset}, res-body={bodyOffset}");
+        int bodyOffset = responseOffset + encodedResponse.Length;
+        bool hasBody = body == ResponseBodyKind.Payload;
+        string bodySection = hasBody ? "res-body" : "null-body";
+        string sections = FormattableString.Invariant($"res-hdr={responseOffset}, {bodySection}={bodyOffset}");
         if (original is not null)
             sections = "req-hdr=0, " + sections;
 
-        var lines = new List<string>
-        {
-            $"RESPMOD {endpoint.Target} ICAP/1.0",
-            $"Host: {endpoint.Authority}",
-            $"Encapsulated: {sections}"
-        };
+        var icap = new HeaderBlock(limits.MaxLineBytes, limits.MaxIcapHeaderBytes, limits.MaxIcapHeaderFields);
+        icap.Add($"RESPMOD {endpoint.Target} ICAP/1.0");
+        icap.Add("Host: ", endpoint.Authority);
+        icap.Add("Encapsulated: ", sections);
         if (request.AllowNoModification)
-            lines.Add("Allow: 204");
-        if (request.PreviewBytes is int preview)
-            lines.Add(FormattableString.Invariant($"Preview: {preview}"));
-        AddFields(lines, request.IcapHeaders, limits, limits.MaxIcapHeaderFields, icap: true);
-        byte[] icap = Encode(lines, limits.MaxLineBytes, limits.MaxIcapHeaderBytes, limits.MaxIcapHeaderFields);
-        return new AdaptationRequest(icap, original, responseBlock);
+            icap.Add("Allow: 204");
+        if (hasBody && request.PreviewBytes is int preview)
+            icap.Add(FormattableString.Invariant($"Preview: {preview}"));
+        icap.AddFields(request.IcapHeaders, icap: true);
+        return new AdaptationRequest(icap.Encode(), original, encodedResponse, hasBody);
     }
 
-    private static byte[] HttpBlock(string statusLine, IcapHeaders headers, long? contentLength, IcapProtocolLimits limits)
-    {
-        ArgumentNullException.ThrowIfNull(headers);
-        var lines = new List<string> { statusLine };
-        if (contentLength is long length)
-            lines.Add($"Content-Length: {length.ToString(CultureInfo.InvariantCulture)}");
-        AddFields(lines, headers, limits, limits.MaxHttpHeaderFields, icap: false);
-        return Encode(lines, limits.MaxLineBytes, limits.MaxHttpHeaderBytes, limits.MaxHttpHeaderFields);
-    }
-
-    private static void AddFields(List<string> lines, IcapHeaders headers, IcapProtocolLimits limits,
-        int maxFields, bool icap)
-    {
-        if (headers.Count > maxFields - (lines.Count - 1))
-            throw new ArgumentException("Request metadata exceeds the configured field count.");
-
-        foreach (var field in headers)
-        {
-            if (field.Name is null || field.Value is null || field.Name.Length > limits.MaxLineBytes - 2 ||
-                field.Value.Length > limits.MaxLineBytes - 2 - field.Name.Length ||
-                !WireSyntax.IsToken(field.Name) || !WireSyntax.IsFieldValue(field.Value))
-                throw new ArgumentException("Request metadata contains an invalid or oversized field.", nameof(headers));
-
-            if (ResponseFraming.IsLengthField(field.Name) || ResponseFraming.IsHopByHop(field.Name) ||
-                (icap && IsReservedIcapField(field.Name)))
-                throw new ArgumentException("Request metadata contains a reserved field.", nameof(headers));
-
-            lines.Add($"{field.Name}: {field.Value}");
-        }
-    }
+    private static HeaderBlock HttpBlock(IcapProtocolLimits limits) =>
+        new(limits.MaxLineBytes, limits.MaxHttpHeaderBytes, limits.MaxHttpHeaderFields);
 
     private static bool IsReservedIcapField(string name) =>
         ResponseFraming.NameEquals(name, "Host") || ResponseFraming.NameEquals(name, "Encapsulated") ||
@@ -109,19 +96,68 @@ internal static class RequestFraming
 
     internal static bool IsHttpVersion(string? version) => version is "HTTP/1.0" or "HTTP/1.1";
 
-    private static byte[] Encode(IReadOnlyList<string> lines, int maxLine, int maxBytes, int maxFields)
+    private sealed class HeaderBlock(int maxLine, int maxBytes, int maxFields)
     {
-        int bytes = 2;
-        if (lines.Count - 1 > maxFields)
-            throw new ArgumentException("Request metadata exceeds the configured field count.");
+        private readonly List<string> lines = [];
+        private int bytes = 2;
 
-        foreach (string line in lines)
+        internal void RequireRoom(long length)
         {
-            if (line.Length > maxLine || line.Length > maxBytes - bytes - 2)
+            if (length > maxLine || length > maxBytes - bytes - 2)
                 throw new ArgumentException("Request metadata exceeds configured byte limits.");
-            bytes += line.Length + 2;
+            if (lines.Count > maxFields)
+                throw new ArgumentException("Request metadata exceeds the configured field count.");
         }
 
-        return Encoding.Latin1.GetBytes(string.Join("\r\n", lines) + "\r\n\r\n");
+        internal void Add(string prefix, string value = "")
+        {
+            RequireRoom((long)prefix.Length + value.Length);
+            lines.Add(prefix + value);
+            bytes += prefix.Length + value.Length + 2;
+        }
+
+        internal void AddFields(IcapHeaders headers, bool icap)
+        {
+            ArgumentNullException.ThrowIfNull(headers);
+            if (headers.Count > maxFields - (lines.Count - 1))
+                throw new ArgumentException("Request metadata exceeds the configured field count.");
+
+            foreach (var field in headers)
+            {
+                if (field.Name is null || field.Value is null)
+                    throw new ArgumentException("Request metadata contains an invalid field.", nameof(headers));
+
+                RequireRoom((long)field.Name.Length + field.Value.Length + 2);
+                if (!WireSyntax.IsToken(field.Name) || !WireSyntax.IsFieldValue(field.Value))
+                    throw new ArgumentException("Request metadata contains an invalid field.", nameof(headers));
+
+                if (ResponseFraming.IsLengthField(field.Name) || ResponseFraming.IsHopByHop(field.Name) ||
+                    (icap && IsReservedIcapField(field.Name)))
+                    throw new ArgumentException("Request metadata contains a reserved field.", nameof(headers));
+
+                Add(field.Name, ": " + field.Value);
+            }
+        }
+
+        internal byte[] Encode() => Encoding.Latin1.GetBytes(string.Join("\r\n", lines) + "\r\n\r\n");
     }
+}
+
+internal enum ResponseBodyKind
+{
+    Payload,
+    RepresentationLength,
+    NoContent,
+    Unsupported
+}
+
+internal static class ResponseBody
+{
+    internal static ResponseBodyKind For(string? method, int status) => (method, status) switch
+    {
+        (_, < 200) or ("CONNECT", < 300) => ResponseBodyKind.Unsupported,
+        (_, 204 or 205) => ResponseBodyKind.NoContent,
+        ("HEAD", _) or (_, 304) => ResponseBodyKind.RepresentationLength,
+        _ => ResponseBodyKind.Payload
+    };
 }

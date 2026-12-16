@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -10,61 +11,181 @@ internal static class TransportChecks
 {
     internal static async Task RunAsync(CancellationToken token)
     {
+        await CheckCancellationAsync(token);
+
+        using var authority = TlsCertificates.CreateAuthority();
+        using var server = TlsCertificates.Issue(authority, server: true, IPAddress.Loopback);
+        await CheckTlsAsync(server, SslProtocols.Tls12, expectedSuccess: false, token);
+        if (Environment.GetEnvironmentVariable("KEELMATRIX_CONSUMER_TEST_TRUST") != "1")
+            return;
+
+        using var root = X509CertificateLoader.LoadCertificate(authority.Export(X509ContentType.Cert));
+        if (OperatingSystem.IsMacOS())
+        {
+            // The hosted runner is disposable. Use its system keychain and remove this unique test CA.
+            const string keychain = "/Library/Keychains/System.keychain";
+            const string certificateFile = "loopback-test-ca.cer";
+            await File.WriteAllBytesAsync(certificateFile, root.RawData, token);
+            await RunSecurityAsync("add-trusted-cert", "-d", "-r", "trustRoot", "-k", keychain, certificateFile);
+            try { await CheckTrustedAsync(root, authority, server, token); }
+            finally
+            {
+                try { await RunSecurityAsync("remove-trusted-cert", "-d", certificateFile); }
+                finally { await RunSecurityAsync("delete-certificate", "-Z", root.Thumbprint, keychain); }
+            }
+        }
+        else
+        {
+            using var trust = new X509Store(StoreName.Root, StoreLocation.CurrentUser);
+            trust.Open(OpenFlags.ReadWrite);
+            trust.Add(root);
+            try { await CheckTrustedAsync(root, authority, server, token); }
+            finally { trust.Remove(root); }
+        }
+    }
+
+    private static async Task CheckCancellationAsync(CancellationToken token)
+    {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var endpoint = new Uri($"icap://{listener.LocalEndpoint}/adapt");
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
         var query = new IcapResModClient(endpoint).GetServiceOptionsAsync(cancellation.Token);
-        using (var peer = await listener.AcceptTcpClientAsync(token))
-        {
-            cancellation.Cancel();
-            try
-            {
-                await query;
-                throw new InvalidOperationException("Expected cancellation while waiting for OPTIONS.");
-            }
-            catch (IcapExchangeCanceledException ex) when (ex.CancellationToken == cancellation.Token)
-            {
-                Console.WriteLine("Canceled OPTIONS with the original caller token.");
-            }
-        }
-
-        using RSA key = RSA.Create(2048);
-        var request = new CertificateRequest("CN=ICAP loopback", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        var names = new SubjectAlternativeNameBuilder();
-        names.AddIpAddress(IPAddress.Loopback);
-        request.CertificateExtensions.Add(names.Build());
-        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
-        endpoint = new UriBuilder(endpoint) { Scheme = "icaps" }.Uri;
-        Task<IcapServiceOptions> tlsQuery = new IcapResModClient(endpoint).GetServiceOptionsAsync(token);
-        using var tlsPeer = await listener.AcceptTcpClientAsync(token);
-        await using var tls = new SslStream(tlsPeer.GetStream());
-        var options = new SslServerAuthenticationOptions { ServerCertificate = certificate, EnabledSslProtocols = SslProtocols.Tls12 };
-        Task handshake = CompleteServerHandshakeAsync(tls, options, token);
+        using var peer = await listener.AcceptTcpClientAsync(token);
+        await cancellation.CancelAsync();
         try
         {
-            await tlsQuery;
-            throw new InvalidOperationException("Expected rejection of the untrusted loopback certificate.");
+            await query;
+            throw new InvalidOperationException("Expected cancellation while waiting for OPTIONS.");
         }
-        catch (IcapExchangeException ex) when (ex.Kind == IcapFailureKind.Tls)
+        catch (IcapExchangeCanceledException ex) when (ex.CancellationToken == cancellation.Token)
         {
-            Console.WriteLine("ICAPS rejected the untrusted loopback certificate.");
-        }
-        finally
-        {
-            await handshake;
+            Console.WriteLine("Canceled OPTIONS with the original caller token.");
         }
     }
-    private static async Task CompleteServerHandshakeAsync(SslStream tls, SslServerAuthenticationOptions options,
-        CancellationToken token)
+
+    private static async Task CheckTrustedAsync(X509Certificate2 root, X509Certificate2 authority,
+        X509Certificate2 server, CancellationToken token)
     {
+        await CheckTlsAsync(server, SslProtocols.Tls12, expectedSuccess: true, token);
+
+        // macOS uses the default platform TLS provider. TLS 1.3 on .NET 10 is client-only
+        // and requires host opt-in, so the managed loopback server cannot qualify it there.
+        if (OperatingSystem.IsLinux() || OperatingSystem.IsWindows())
+            await CheckTlsAsync(server, SslProtocols.Tls13, expectedSuccess: true, token);
+
+        if (OperatingSystem.IsLinux())
+        {
+            using var expired = TlsCertificates.Issue(authority, server: true, IPAddress.Loopback, expired: true);
+            using var wrongHost = TlsCertificates.Issue(authority, server: true, IPAddress.Parse("127.0.0.2"));
+            using var client = TlsCertificates.Issue(authority, server: false, IPAddress.Loopback);
+            await CheckTlsAsync(expired, SslProtocols.Tls12, expectedSuccess: false, token);
+            await CheckTlsAsync(wrongHost, SslProtocols.Tls12, expectedSuccess: false, token);
+            await CheckTlsAsync(server, SslProtocols.Tls12, expectedSuccess: false, token, clientRoot: root);
+            await CheckTlsAsync(server, SslProtocols.Tls12, expectedSuccess: true, token, clientRoot: root, client: client);
+        }
+    }
+
+    private static async Task CheckTlsAsync(X509Certificate2 certificate, SslProtocols protocol,
+        bool expectedSuccess, CancellationToken token, X509Certificate2? clientRoot = null,
+        X509Certificate2? client = null)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var endpoint = new Uri($"icaps://{listener.LocalEndpoint}/adapt");
+        var consumer = new IcapResModClient(endpoint, new() { ClientCertificate = client });
+        Task<IcapServiceOptions> query = consumer.GetServiceOptionsAsync(token);
+        var options = new SslServerAuthenticationOptions
+        {
+            ServerCertificate = certificate,
+            EnabledSslProtocols = protocol,
+            ClientCertificateRequired = clientRoot is not null
+        };
+        if (clientRoot is not null)
+        {
+            options.CertificateChainPolicy = new X509ChainPolicy
+            {
+                TrustMode = X509ChainTrustMode.CustomRootTrust,
+                RevocationMode = X509RevocationMode.NoCheck
+            };
+            options.CertificateChainPolicy.CustomTrustStore.Add(clientRoot);
+            options.CertificateChainPolicy.ApplicationPolicy.Add(new Oid("1.3.6.1.5.5.7.3.2"));
+        }
+
+        bool missingClient = clientRoot is not null && client is null;
+        Task<bool> peer = ServeOptionsAsync();
+        bool served;
         try
         {
-            await tls.AuthenticateAsServerAsync(options, token);
+            var result = await query;
+            if (!expectedSuccess || !result.Methods.Contains("RESPMOD"))
+                throw new InvalidOperationException("Unexpected ICAPS OPTIONS result.");
         }
-        catch (Exception ex) when (ex is AuthenticationException or IOException)
+        catch (IcapExchangeException ex) when (!expectedSuccess && ex.IcapStatusCode is null &&
+            (ex.Kind == IcapFailureKind.Tls || missingClient &&
+                ex.Kind is IcapFailureKind.Transport or IcapFailureKind.Protocol))
         {
-            await tls.DisposeAsync();
+            // A server can reject a missing client certificate after the client's handshake returns.
         }
+        finally { served = await peer; }
+        if (served != expectedSuccess)
+            throw new InvalidOperationException("Unexpected ICAPS server result.");
+
+        Console.WriteLine($"ICAPS {protocol}: {(expectedSuccess ? "accepted" : "rejected")} synthetic peer" +
+            (clientRoot is null ? "." : " with client authentication required."));
+
+        async Task<bool> ServeOptionsAsync()
+        {
+            using var connection = await listener.AcceptTcpClientAsync(token);
+            await using var tls = new SslStream(connection.GetStream());
+            try
+            {
+                await tls.AuthenticateAsServerAsync(options, token);
+                if (missingClient)
+                    throw new InvalidOperationException("The server accepted a client without its required certificate.");
+                if (tls.SslProtocol != protocol)
+                    throw new InvalidOperationException("Unexpected negotiated TLS protocol.");
+
+                byte[] octet = new byte[1];
+                int matched = 0;
+                int remaining = 1024;
+                while (remaining-- > 0 && await tls.ReadAsync(octet, token) != 0)
+                {
+                    matched = octet[0] == "\r\n\r\n"u8[matched] ? matched + 1 : octet[0] == '\r' ? 1 : 0;
+                    if (matched == 4)
+                    {
+                        await tls.WriteAsync("ICAP/1.0 200 OK\r\nMethods: RESPMOD\r\n\r\n"u8.ToArray(), token);
+                        return true;
+                    }
+                }
+                if (expectedSuccess)
+                    throw new IOException("The client did not complete its ICAPS request.");
+                return false;
+            }
+            catch (Exception ex) when (!expectedSuccess && ex is AuthenticationException or IOException)
+            {
+                return false;
+            }
+        }
+    }
+
+    private static async Task RunSecurityAsync(params string[] arguments)
+    {
+        var startInfo = new ProcessStartInfo("/usr/bin/sudo");
+        startInfo.ArgumentList.Add("-n");
+        startInfo.ArgumentList.Add("/usr/bin/security");
+        foreach (string argument in arguments)
+            startInfo.ArgumentList.Add(argument);
+        using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("Could not start security.");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        try { await process.WaitForExitAsync(timeout.Token); }
+        catch (OperationCanceledException)
+        {
+            process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync();
+            throw;
+        }
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException($"The test trust-store command exited with {process.ExitCode}.");
     }
 }

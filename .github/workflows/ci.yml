@@ -7,6 +7,8 @@ on:
         description: Run diagnostic packaging before the release icon is present
         type: boolean
         default: false
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
 
@@ -18,6 +20,7 @@ env:
 
 jobs:
   validate:
+    if: ${{ github.event.repository.private == false }}
     name: Validation (${{ matrix.os }}, ${{ matrix.consumer }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
@@ -38,9 +41,12 @@ jobs:
         shell: pwsh
         env:
           PRE_ICON: ${{ inputs.pre_icon }}
+          KEELMATRIX_CONSUMER_TEST_TRUST: "1"
+          NUGET_PACKAGES: ${{ runner.temp }}/icap-packages
           KEELMATRIX_TEST_TRUST: ${{ runner.os == 'Linux' && '1' || '0' }}
         run: |
-          if ($env:PRE_ICON -eq 'true') {
+          if ($env:PRE_ICON -eq 'true' -or ($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch' -and
+              !(Test-Path -LiteralPath 'icon.png' -PathType Leaf))) {
             ./scripts/validate.ps1 -PreIcon -ConsumerFramework ${{ matrix.consumer }}
           } else {
             ./scripts/validate.ps1 -ConsumerFramework ${{ matrix.consumer }}

@@ -12,7 +12,8 @@ var client = new IcapResModClient(new Uri($"icap://{listener.LocalEndpoint}/adap
 const string replacement = "ICAP/1.0 200 OK\r\nEncapsulated: res-body=0\r\n\r\n3\r\nNEW\r\n0\r\n\r\n";
 await ExchangeAsync("ICAP/1.0 204 No Content\r\nEncapsulated: null-body=0\r\n\r\n", IcapResModOutcome.NoModification, "");
 await ExchangeAsync(replacement, IcapResModOutcome.Modified, "NEW");
-await TransportChecks.RunAsync(timeout.Token);
+using var transportTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+await TransportChecks.RunAsync(transportTimeout.Token);
 
 async Task ExchangeAsync(string reply, IcapResModOutcome expected, string expectedBody)
 {

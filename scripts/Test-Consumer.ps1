@@ -10,13 +10,14 @@ $PSNativeCommandUseErrorActionPreference = $true
 $env:KEELMATRIX_NO_TELEMETRY = '1'
 $repo = Split-Path $PSScriptRoot
 $feed = (Resolve-Path -LiteralPath $PackageDirectory).Path
-$escapedFeed = [Security.SecurityElement]::Escape($feed)
-$requiredSdk = '10.0.404'
-if ($ConsumerFramework -eq 'net11.0') {
-    $requiredSdk = @(dotnet --list-sdks | ForEach-Object { ($_ -split ' ')[0] } |
-        Where-Object { $_ -match '^11\.0\.\d+$' } | Sort-Object { [version] $_ } -Descending)[0]
-    if (!$requiredSdk) { throw 'A stable .NET 11 SDK is required for the .NET 11 consumer.' }
+if (!(Test-Path -LiteralPath (Join-Path $feed "KeelMatrix.IcapResMod.$Version.nupkg") -PathType Leaf)) {
+    throw "The specified feed does not contain KeelMatrix.IcapResMod.$Version.nupkg."
 }
+$escapedFeed = [Security.SecurityElement]::Escape($feed)
+$sdkPrefix = [regex]::Escape($ConsumerFramework.Substring(3))
+$requiredSdk = dotnet --list-sdks | ForEach-Object { ($_ -split ' ')[0] } |
+    Where-Object { $_ -match "^$sdkPrefix\.\d+$" } | Sort-Object { [version] $_ } -Descending | Select-Object -First 1
+if (!$requiredSdk) { throw "A stable $ConsumerFramework SDK is required for the isolated consumer." }
 $scratch = [IO.Directory]::CreateTempSubdirectory('icapresmod-consumer-')
 Push-Location -LiteralPath $scratch.FullName
 try {
@@ -63,10 +64,9 @@ try {
   </packageSourceMapping>
 </configuration>
 "@ | Set-Content -LiteralPath 'NuGet.config'
-    Copy-Item -LiteralPath (Join-Path $repo 'examples/Loopback/Program.cs'),
-        (Join-Path $repo 'examples/Loopback/RetainingInput.cs'),
-        (Join-Path $repo 'examples/Loopback/TransportChecks.cs') -Destination $scratch.FullName
-    dotnet restore Consumer.csproj --configfile NuGet.config --packages (Join-Path $scratch.FullName 'packages') --no-http-cache
+    Get-ChildItem -LiteralPath (Join-Path $repo 'examples/Loopback') -Filter '*.cs' -File |
+        Copy-Item -Destination $scratch.FullName
+    dotnet restore Consumer.csproj --configfile NuGet.config --packages (Join-Path $scratch.FullName 'packages') --no-http-cache -p:NuGetAuditMode=all
     dotnet run --project Consumer.csproj -c Release --no-restore
 }
 finally {

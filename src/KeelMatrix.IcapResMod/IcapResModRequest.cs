@@ -20,9 +20,11 @@ public sealed record IcapResModRequest(IcapHttpResponse Response)
 {
     /// <summary>Optional original request metadata.</summary>
     public IcapHttpRequest? OriginalRequest { get; init; }
-    /// <summary>Known input byte count, or null to read to EOF.</summary>
+    /// <summary>The known byte count, or null to read a body to EOF.</summary>
+    /// <remarks>For HEAD and HTTP 304, this is optional representation-length metadata and input is untouched.
+    /// HTTP 204 or 205 accepts null or zero and does not read input.</remarks>
     public long? ContentLength { get; init; }
-    /// <summary>Preview size from 0 through 65,536 bytes, or null to disable preview.</summary>
+    /// <summary>Preview size from 0 through 65,536 bytes, or null to disable preview. Header-only requests skip preview.</summary>
     public int? PreviewBytes { get; init; }
     /// <summary>Additional ordered ICAP end-to-end fields.</summary>
     public IcapHeaders IcapHeaders { get; init; } = IcapHeaders.Empty;

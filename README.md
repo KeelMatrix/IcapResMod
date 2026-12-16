@@ -33,12 +33,12 @@ if (result.Outcome == IcapResModOutcome.Modified)
 }
 ```
 
-Supply the endpoint from trusted application configuration and provide two distinct streams. For example, `icaps://icap.example.net:11344/response-adaptation` selects a TLS service at an explicitly configured port. Pass a content length only when it matches the bytes you intend to consume from the current input position.
+Supply the endpoint from trusted application configuration and provide two distinct streams. For example, `icaps://icap.example.net:11344/response-adaptation` selects a TLS service at an explicitly configured port. For a response carrying a body, a known content length starts at the current input position. HEAD, HTTP 204, HTTP 205 and HTTP 304 use header-only framing.
 
-Run the [loopback example](examples/Loopback/Program.cs) without an external ICAP service.
+Run the [loopback example](examples/Loopback/Program.cs) against the built package without an external ICAP service. Generate the diagnostic feed first as described in the [development guide](docs/development.md).
 
-```bash
-dotnet run --project examples/Loopback
+```powershell
+pwsh -NoProfile -File scripts/Test-Consumer.ps1 -PackageDirectory artifacts/pre-icon -Version 0.1.0
 ```
 
 ## Read the result
@@ -48,6 +48,8 @@ dotnet run --project examples/Loopback
 | `NoModification` (ICAP 204) | May be partly consumed | Untouched |
 | `Modified` (ICAP 200) | May be partly consumed | Receives the complete dechunked payload, if present |
 | Exchange failure or cancellation | May be partly consumed | May contain invalid partial output |
+
+Successful results report exact byte counts. An early final reply stops the upload. If the pending input read throws, `IcapExchangeException` reports an `Input` failure and counts only completed reads. Caller cancellation and deadlines have their own results.
 
 A returned HTTP 403 is a `Modified` result with service-supplied metadata. Apply your application's service policy before you use either response. The library does not classify content for you.
 
@@ -61,4 +63,4 @@ An application with a vendor-supported scanner SDK can use that SDK for applianc
 
 ## Privacy and license
 
-Successful adaptations are eligible for shared KeelMatrix telemetry at `https://telemetry.keelmatrix.com`. Set `KEELMATRIX_NO_TELEMETRY=1` before using the library to opt out. See [privacy](PRIVACY.md), [security reporting](SECURITY.md), and the [MIT license](LICENSE).
+Successful adaptations are eligible for shared KeelMatrix telemetry at `https://telemetry.keelmatrix.com`. Set `KEELMATRIX_NO_TELEMETRY=1` before the first successful adaptation to disable delivery, including queued events. The shared client can store queue, installation and deduplication state locally. See [privacy](PRIVACY.md), [security reporting](SECURITY.md), and the [MIT license](LICENSE).

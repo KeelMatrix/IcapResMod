@@ -5,31 +5,125 @@ namespace KeelMatrix.IcapResMod.Tests;
 public sealed class OwnershipTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task EarlyFinalJoinsInputBeforeReturning(bool adapted)
+    [InlineData(false, false, "complete")]
+    [InlineData(false, true, "complete")]
+    [InlineData(true, false, "complete")]
+    [InlineData(true, true, "complete")]
+    [InlineData(false, false, "direct")]
+    [InlineData(false, true, "linked")]
+    [InlineData(true, false, "linked")]
+    [InlineData(true, true, "direct")]
+    [InlineData(false, true, "partial")]
+    [InlineData(true, false, "partial")]
+    [InlineData(false, false, "unrelated")]
+    [InlineData(true, true, "unrelated")]
+    [InlineData(false, true, "io")]
+    [InlineData(true, false, "io")]
+    public async Task EarlyFinalJoinsInputAndReportsOnlyVerifiableProgress(bool adapted, bool preview, string mode)
     {
         using var peer = new LoopbackPeer();
-        using var input = new BlockingInput();
+        using var input = new EarlyFinalInput(preview, mode);
         using var output = new MemoryStream();
         Task server = peer.ServeAsync(async (stream, token) =>
         {
             await LoopbackPeer.ReadBlockAsync(stream, token);
             await LoopbackPeer.ReadBlockAsync(stream, token);
+            if (preview)
+            {
+                var (body, _) = await LoopbackPeer.ReadChunkSeriesAsync(stream, token);
+                Assert.Single(body);
+                await LoopbackPeer.ReplyAsync(stream, "ICAP/1.0 100 Continue\r\n\r\n", token);
+            }
             await input.Started.Task.WaitAsync(token);
             await LoopbackPeer.ReplyAsync(stream, adapted
                 ? "ICAP/1.0 200 OK\r\nEncapsulated: res-body=0\r\n\r\n3\r\nABC\r\n0\r\n\r\n"
                 : "ICAP/1.0 204 No Content\r\n\r\n", token);
         });
 
-        var result = await new IcapResModClient(peer.Uri).AdaptAsync(
-            IcapResModRequest.ForBinaryContent(), input, output, peer.Token);
+        var request = IcapResModRequest.ForBinaryContent() with { PreviewBytes = preview ? 1 : null };
+        var exchange = new IcapResModClient(peer.Uri).AdaptAsync(request, input, output, peer.Token);
+        int prefix = preview ? 1 : 0;
+        if (mode == "complete")
+        {
+            var result = await exchange;
+            Assert.Equal(prefix + 1, result.InputBytesConsumed);
+            Assert.Equal(result.InputBytesConsumed, input.Position);
+            Assert.Equal(adapted ? 3 : 0, result.AdaptedBodyBytesWritten);
+            Assert.Equal(adapted ? IcapResModOutcome.Modified : IcapResModOutcome.NoModification, result.Outcome);
+        }
+        else
+        {
+            var failure = await Assert.ThrowsAsync<IcapExchangeException>(() => exchange);
+            Assert.Equal(IcapFailureKind.Input, failure.Kind);
+            Assert.Equal(IcapExchangeStage.SendBody, failure.Stage);
+            Assert.Equal(prefix, failure.InputBytesConsumed);
+            Assert.True(failure.CountsMayBeLowerBounds);
+            Assert.Equal(prefix + (mode == "partial" ? 1 : 0), input.Position);
+            Assert.Equal(0, output.Length);
+        }
+
+        Assert.True(input.Finished);
+        Assert.True(input.CanRead);
+        Assert.Equal(prefix + 1, input.ReadCalls);
+        await server;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CallerCancellationAndDeadlineTakePrecedenceDuringEarlyFinal(bool cancelCaller)
+    {
+        using var peer = new LoopbackPeer();
+        using var caller = new CancellationTokenSource();
+        var readStopping = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var input = new EarlyFinalInput(false, "partial", async () =>
+        {
+            readStopping.SetResult();
+            await releaseRead.Task.WaitAsync(peer.Token);
+        });
+        using var output = new MemoryStream();
+
+        Task server = peer.ServeAsync(async (stream, token) =>
+        {
+            try
+            {
+                await LoopbackPeer.ReadBlockAsync(stream, token);
+                await LoopbackPeer.ReadBlockAsync(stream, token);
+                await input.Started.Task.WaitAsync(token);
+                await LoopbackPeer.ReplyAsync(stream, "ICAP/1.0 204 No Content\r\n\r\n", token);
+                await readStopping.Task.WaitAsync(token);
+                if (cancelCaller)
+                    caller.Cancel();
+                Assert.Equal(0, await stream.ReadAsync(new byte[1], token));
+            }
+            finally { releaseRead.TrySetResult(); }
+        });
+
+        var client = new IcapResModClient(peer.Uri, new() { OperationTimeout = TimeSpan.FromSeconds(2) });
+        var exchange = client.AdaptAsync(IcapResModRequest.ForBinaryContent(), input, output, caller.Token);
+        if (cancelCaller)
+        {
+            var error = await Assert.ThrowsAsync<IcapExchangeCanceledException>(() => exchange);
+            Assert.Equal(caller.Token, error.CancellationToken);
+            Assert.Equal(204, error.IcapStatusCode);
+            Assert.Equal(0, error.InputBytesConsumed);
+            Assert.True(error.CountsMayBeLowerBounds);
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<IcapExchangeException>(() => exchange);
+            Assert.Equal(IcapFailureKind.Timeout, error.Kind);
+            Assert.Equal(204, error.IcapStatusCode);
+            Assert.Equal(0, error.InputBytesConsumed);
+            Assert.True(error.CountsMayBeLowerBounds);
+        }
+
         Assert.True(input.Finished);
         Assert.True(input.CanRead);
         Assert.Equal(1, input.ReadCalls);
-        Assert.Equal(0, result.InputBytesConsumed);
-        Assert.Equal(adapted ? 3 : 0, result.AdaptedBodyBytesWritten);
-        Assert.Equal(adapted ? IcapResModOutcome.Modified : IcapResModOutcome.NoModification, result.Outcome);
+        Assert.Equal(1, input.Position);
+        Assert.Equal(0, output.Length);
         await server;
     }
 
@@ -205,7 +299,25 @@ public sealed class OwnershipTests
         await client.AdaptAsync(IcapResModRequest.ForBinaryContent(0), Stream.Null, destination, peer.Token);
         await valid;
         Assert.Single(observed);
+
+        Task modified = ServeAdaptation("ICAP/1.0 200 OK\r\nEncapsulated: res-body=0\r\n\r\n1\r\nA\r\n0\r\n\r\n");
+        await client.AdaptAsync(IcapResModRequest.ForBinaryContent(0), Stream.Null, destination, peer.Token);
+        await modified;
+        Assert.Equal(2, observed.Count);
+
+        using var partial = new PartialDestination();
+        Task interrupted = ServeAdaptation("ICAP/1.0 200 OK\r\nEncapsulated: res-body=0\r\n\r\n1\r\nA\r\n0\r\n\r\n");
+        await Assert.ThrowsAsync<IcapExchangeException>(() => client.AdaptAsync(
+            IcapResModRequest.ForBinaryContent(0), Stream.Null, partial, peer.Token));
+        await interrupted;
+        await Assert.ThrowsAsync<IcapExchangeCanceledException>(() => client.AdaptAsync(
+            IcapResModRequest.ForBinaryContent(0), Stream.Null, destination, new CancellationToken(canceled: true)));
+        Assert.Equal(2, observed.Count);
     }
+
+    [Fact]
+    public void TestHostDisablesProductTelemetry() =>
+        Assert.Equal("1", Environment.GetEnvironmentVariable("KEELMATRIX_NO_TELEMETRY"));
 
     private static Task WaitForClientCloseAsync(LoopbackPeer peer) =>
         peer.ServeAsync(async (stream, token) =>
@@ -229,6 +341,43 @@ public sealed class OwnershipTests
             Interlocked.Add(ref bytes, buffer.Length);
             Started.TrySetResult();
             return ValueTask.FromResult(buffer.Length);
+        }
+    }
+
+    private sealed class EarlyFinalInput(bool preview, string mode, Func<Task>? beforeThrow = null) : MemoryStream([1, 2, 3])
+    {
+        internal TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal int ReadCalls { get; private set; }
+        internal bool Finished { get; private set; }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            ReadCalls++;
+            if (preview && ReadCalls == 1)
+                return await base.ReadAsync(buffer, cancellationToken);
+
+            Started.TrySetResult();
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, mode == "linked" ? linked.Token : cancellationToken);
+                return 0;
+            }
+            catch (OperationCanceledException ex)
+            {
+                if (mode == "complete")
+                    return await base.ReadAsync(buffer[..1], CancellationToken.None);
+                if (beforeThrow is not null)
+                    await beforeThrow();
+                if (mode == "partial")
+                    _ = ReadByte();
+                if (mode == "unrelated")
+                    throw new OperationCanceledException(new CancellationToken(canceled: true));
+                if (mode == "io")
+                    throw new IOException("Fixture I/O failure.", ex);
+                throw;
+            }
+            finally { Finished = true; }
         }
     }
 

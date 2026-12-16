@@ -3,7 +3,12 @@ namespace KeelMatrix.IcapResMod;
 public sealed partial class IcapResModClient
 {
     /// <summary>Adapts an HTTP response using caller-owned streams. Partial output is invalid on failure.</summary>
-    /// <remarks>Caller streams must honor cancellation. The input can be partially consumed even on success.</remarks>
+    /// <remarks>
+    /// Caller streams must honor cancellation. An early final reply stops the upload and can leave input unread.
+    /// Successful results report exact byte counts. If the pending input read throws, the exchange reports
+    /// <see cref="IcapFailureKind.Input"/> with a lower-bound count of bytes from completed reads.
+    /// Caller cancellation and deadline failures take precedence.
+    /// </remarks>
     public async Task<IcapResModResult> AdaptAsync(IcapResModRequest request, Stream input, Stream adaptedDestination,
         CancellationToken cancellationToken = default)
     {
@@ -35,8 +40,17 @@ public sealed partial class IcapResModClient
             await WriteAsync(stream, metadata.Request, progress.Stage, token).ConfigureAwait(false);
         await WriteAsync(stream, metadata.Response, progress.Stage, token).ConfigureAwait(false);
 
-        var uploader = new BodyUploader(input, stream, request.ContentLength, options.MaxInputBytes, progress);
+        string? method = request.OriginalRequest?.Method;
         FinalResponse final;
+        if (!metadata.HasBody)
+        {
+            progress.Stage = IcapExchangeStage.ReadHeaders;
+            ResponseHead head = await framing.ReadHeadAsync(token).ConfigureAwait(false);
+            final = ValidateFinal(head, request.AllowNoModification, framing);
+            return await CompleteAsync(final, method, destination, reader, framing, progress, token).ConfigureAwait(false);
+        }
+
+        var uploader = new BodyUploader(input, stream, request.ContentLength, options.MaxInputBytes, progress);
         if (request.PreviewBytes is int preview)
         {
             progress.Stage = IcapExchangeStage.SendPreview;
@@ -46,7 +60,7 @@ public sealed partial class IcapResModClient
             if (decision.Status != 100)
             {
                 final = ValidateFinal(decision, allow204: true, framing);
-                return await CompleteAsync(final, destination, reader, framing, progress, token).ConfigureAwait(false);
+                return await CompleteAsync(final, method, destination, reader, framing, progress, token).ConfigureAwait(false);
             }
 
             if (ieof)
@@ -57,7 +71,7 @@ public sealed partial class IcapResModClient
 
         final = await ExchangeBodyAsync(uploader, request.AllowNoModification, framing, progress, token)
             .ConfigureAwait(false);
-        return await CompleteAsync(final, destination, reader, framing, progress, token).ConfigureAwait(false);
+        return await CompleteAsync(final, method, destination, reader, framing, progress, token).ConfigureAwait(false);
     }
 
     private static async Task<FinalResponse> ExchangeBodyAsync(BodyUploader uploader, bool allow204,
@@ -66,11 +80,11 @@ public sealed partial class IcapResModClient
         using var stopUpload = CancellationTokenSource.CreateLinkedTokenSource(token);
         using var stopResponse = CancellationTokenSource.CreateLinkedTokenSource(token);
         progress.Stage = IcapExchangeStage.ReadHeaders;
-        Task<FinalResponse> response = ReceiveFinalAsync();
+        Task<FinalResponse> response = ReceiveFinalAsync(stopResponse.Token);
         Task upload = uploader.SendRemainderAsync(stopUpload.Token);
 
-        Task first = await Task.WhenAny(response, upload).ConfigureAwait(false);
-        if (first == upload && !upload.IsCompletedSuccessfully && !stopUpload.IsCancellationRequested)
+        if (await Task.WhenAny(response, upload).ConfigureAwait(false) == upload &&
+            (upload.IsFaulted || upload.IsCanceled && !stopUpload.IsCancellationRequested))
         {
             await ObserveAsync(stopResponse.CancelAsync()).ConfigureAwait(false);
             await ObserveAsync(response).ConfigureAwait(false);
@@ -86,6 +100,8 @@ public sealed partial class IcapResModClient
         {
             await ObserveAsync(stopUpload.CancelAsync()).ConfigureAwait(false);
             await ObserveAsync(upload).ConfigureAwait(false);
+            if (token.IsCancellationRequested && upload.Exception?.InnerException is ExchangeFault)
+                await upload.ConfigureAwait(false);
             throw;
         }
 
@@ -93,16 +109,16 @@ public sealed partial class IcapResModClient
         {
             await upload.ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (stopUpload.IsCancellationRequested && !token.IsCancellationRequested)
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
-            // The validated final response ended this upload. Completed reads are still counted.
+            // The accepted response stopped the upload at a library checkpoint or cancellable network write.
         }
 
         return final;
 
-        async Task<FinalResponse> ReceiveFinalAsync()
+        async Task<FinalResponse> ReceiveFinalAsync(CancellationToken responseToken)
         {
-            ResponseHead head = await framing.ReadHeadAsync(stopResponse.Token).ConfigureAwait(false);
+            ResponseHead head = await framing.ReadHeadAsync(responseToken).ConfigureAwait(false);
             FinalResponse accepted = ValidateFinal(head, allow204, framing);
             try
             {
@@ -133,18 +149,32 @@ public sealed partial class IcapResModClient
         framing.RequireSupportedStatus(head, allow204);
         if (head.Status == 204)
             return new FinalResponse(head, null, false);
-        var (headerBytes, body) = framing.ReadAdaptedLayout(head.Encapsulated);
-        return new FinalResponse(head, headerBytes, body);
+
+        var (headerBytes, hasBody) = framing.ReadAdaptedLayout(head.Encapsulated);
+        return new FinalResponse(head, headerBytes, hasBody);
     }
 
-    private async Task<IcapResModResult> CompleteAsync(FinalResponse final, Stream destination, WireReader reader,
-        ResponseFraming framing, Progress progress, CancellationToken token)
+    private async Task<IcapResModResult> CompleteAsync(FinalResponse final, string? method, Stream destination,
+        WireReader reader, ResponseFraming framing, Progress progress, CancellationToken token)
     {
         IcapHttpResponse? response = null;
         long? contentLength = null;
         if (final.HeaderBytes is int bytes)
         {
             (response, contentLength) = await ReadHttpResponseAsync(reader, framing, bytes, token).ConfigureAwait(false);
+            var body = ResponseBody.For(method, response.StatusCode);
+            if (body == ResponseBodyKind.Unsupported)
+                throw reader.Fail(IcapFailureKind.UnsupportedResponse);
+
+            bool lengthForbidden = response.StatusCode == 204 && contentLength.HasValue;
+            bool headerOnly = body != ResponseBodyKind.Payload;
+            if (lengthForbidden || headerOnly && final.HasBody ||
+                body != ResponseBodyKind.RepresentationLength && !final.HasBody && contentLength > 0)
+                throw reader.Fail();
+        }
+        else if (final.HasBody && method == "HEAD")
+        {
+            throw reader.Fail();
         }
 
         IcapHeaders trailers = IcapHeaders.Empty;

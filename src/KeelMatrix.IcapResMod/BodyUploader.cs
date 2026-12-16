@@ -36,9 +36,6 @@ internal sealed class BodyUploader(Stream input, Stream connection, long? knownL
             catch (Exception ex)
             {
                 progress.CountsMayBeLowerBounds = true;
-                if (ex is OperationCanceledException cancelled && token.IsCancellationRequested &&
-                    cancelled.CancellationToken == token)
-                    throw;
                 throw new ExchangeFault(IcapFailureKind.Input, stage, ex);
             }
 
@@ -91,6 +88,10 @@ internal sealed class BodyUploader(Stream input, Stream connection, long? knownL
         try
         {
             await connection.WriteAsync(bytes, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (!token.IsCancellationRequested)
+        {
+            throw new ExchangeFault(IcapFailureKind.Transport, stage, ex);
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException)
         {

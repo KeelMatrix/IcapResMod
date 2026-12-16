@@ -1,12 +1,14 @@
 # ICAP exchanges
 
-Configure a trusted absolute `icap://` or `icaps://` service URI. Plain ICAP defaults to port 1344. ICAPS needs an explicit port, uses TLS 1.2 or TLS 1.3 with platform certificate and hostname validation, and can use a caller-owned `X509Certificate2` through `ClientCertificate`. Configure enterprise roots in the platform trust store.
+Configure a trusted absolute `icap://` or `icaps://` service URI. Plain ICAP defaults to port 1344. ICAPS needs an explicit port, permits TLS 1.2 or TLS 1.3 as supported by the platform, uses platform certificate and hostname validation, and can use a caller-owned `X509Certificate2` through `ClientCertificate`. Configure enterprise roots in the platform trust store.
 
 The client takes its settings at construction and supports concurrent independent calls. Every call opens a fresh connection. It neither redirects nor uses encapsulated request metadata to connect to any other host.
 
 ## Metadata and preview
 
-Pass `IcapHttpResponse` and optionally `IcapHttpRequest` to describe the original message. Ordered fields preserve repeats and support ISO-8859-1 values. Supply `ContentLength` on the request to generate Content-Length. The client rejects caller-supplied framing and hop-by-hop HTTP fields, invalid tokens, and prohibited controls before connecting.
+Pass `IcapHttpResponse` and optionally `IcapHttpRequest` to describe the original message. Ordered fields preserve repeats and support ISO-8859-1 values. Supply `ContentLength` on the request to generate Content-Length. For HEAD and HTTP 304, this can describe the representation length without reading input. For HTTP 204 and HTTP 205, leave it null or set zero. These responses omit the outbound body and preview, and the client rejects an adapted body for them. An adapted HTTP 204 must omit Content-Length. An adapted body-capable response with no body accepts an absent or zero Content-Length. Informational responses and successful CONNECT responses are outside the supported exchange profile. Supply the original request method to apply HEAD and CONNECT semantics.
+
+The client rejects caller-supplied framing and hop-by-hop HTTP fields, invalid tokens, and prohibited controls before connecting.
 
 Set `PreviewBytes` to a value from 0 through 65,536, or leave it null for no preview. Explicit OPTIONS reports the service capabilities. It neither changes the client nor negotiates preview automatically. Set `AllowNoModification` to false to reject ICAP 204 outside the preview decision. During the preview decision ICAP 204 is always allowed. Known length ends without probing the next byte. At an exact preview boundary with unknown length, the client waits for a server decision before reading more.
 
@@ -14,9 +16,17 @@ ICAP 200 can contain a body without returned HTTP metadata. The library returns 
 
 ## Ownership and recovery
 
-The client never disposes, flushes, seeks, truncates, or reopens your streams. Known length consumes at most the specified bytes from their current position. Unknown length may consume one byte beyond the input ceiling to detect overflow. The client counts that byte without sending it. A full or post-preview transfer can end early when the peer sends a final response. At most the in-flight 64 KiB source read can complete after recognition.
+The client never disposes, flushes, seeks, truncates, or reopens your streams. Known length consumes at most the specified bytes from their current position. Unknown length may consume one byte beyond the input ceiling to detect overflow. The client counts that byte without sending it. A valid early final reply stops a full or post-preview upload and the client awaits any pending I/O. At most the in-flight 64 KiB source read can complete after recognition. Successful results include the bytes from that read in an exact count. If the read throws, the exchange reports `IcapFailureKind.Input`, counts bytes from completed reads, and sets `CountsMayBeLowerBounds`. Caller cancellation and the operation deadline retain their usual precedence.
 
 Discard or repair partial output after any failure. A typed `IcapExchangeException` exposes the failure kind, stage, optional ICAP status and byte counts. The fixed outer message excludes protocol data. Inner exceptions may contain caller or platform details. Treat them accordingly when logging. Caller cancellation throws `IcapExchangeCanceledException` with the original token and progress. Counts on errors describe completed operations. If a throwing caller stream advanced before throwing, the counts can be lower bounds. Caller streams must cooperate with cancellation for the operation to finish promptly.
+
+| Failure | What to check |
+| --- | --- |
+| `Transport` at `Connect` | Confirm the configured host and port and verify the service is listening. |
+| `Tls` | Check that the certificate covers the configured host, is in date, and chains to a trusted root. For mTLS, check the configured client certificate. Keep certificate verification enabled. |
+| `Timeout` | Use `Stage` to distinguish connect or TLS setup from input, response and destination work. Check service responsiveness and whether caller streams complete their reads and writes. |
+| `Server` or `UnsupportedResponse` | Check the numeric ICAP status and service configuration. Use OPTIONS to inspect advertised methods and preview support. Apply your application's failure policy. |
+| `Input` or `Output` | Check the corresponding caller stream and any declared input length. Retain or discard partial data according to your application's policy. Reopen or reconstruct the original data before retrying. |
 
 To retain the original, use the [read-through tee example](../examples/Loopback/RetainingInput.cs) and keep the underlying original stream open. After a successful exchange, copy the remainder from the underlying stream to the retained destination. Use the application's service policy to decide what to do with the original and adapted data.
 
