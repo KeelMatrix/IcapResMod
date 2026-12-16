@@ -54,10 +54,19 @@ try {
     New-Item -ItemType Directory -Path (Split-Path $packageReadme) -Force | Out-Null
     $readme = "## Install`n`ndotnet add package $id --version $version"
     $heading = "## [$version] - 2026-01-01"
-    $final = "# Changelog`n`n$heading`n`n### Added`n`n- Added RESPMOD streaming."
+    $title = "# Changelog`n`n"
+    $added = "$title$heading`n`n### Added`n`n"
+    $bullet = '- Added RESPMOD streaming.'
+    $final = "$added$bullet"
+    $fencedBullet = "$added~~~markdown`n$bullet`n~~~"
     $cases = @(
         @{ Name = 'finalized release'; Pass = $true }
+        @{ Name = 'CRLF and horizontal whitespace'; Changelog = ($final.Replace('### Added', "###`tAdded ###`t").Replace("`n", "  `r`n") + "`r`n* Supports OPTIONS."); Pass = $true }
         @{ Name = 'empty Unreleased heading'; Changelog = $final.Replace($heading, "## [Unreleased]`n`n$heading"); Pass = $true }
+        @{ Name = 'later release with first release in history'; Version = '0.1.1'; Pass = $true
+           Changelog = "$title## [0.1.1] - 2026-02-01`n`n### Fixed`n`n- Fixed service discovery.`n`n$heading`n`n### Added`n`n$bullet"
+           Root = $readme.Replace($version, '0.1.1'); Packed = $readme.Replace($version, '0.1.1') }
+        @{ Name = 'nonempty Unreleased heading'; Changelog = $final.Replace($heading, "## [Unreleased]`n`n$bullet`n`n$heading") }
         @{ Name = 'wrong tag'; Tag = 'v0.1.1' }
         @{ Name = 'absent release'; Changelog = '# Changelog' }
         @{ Name = 'wrong newest release'; Changelog = $final.Replace('[0.1.0]', '[0.1.1]') }
@@ -68,6 +77,23 @@ try {
         @{ Name = 'undated release'; Changelog = $final.Replace($heading, "## [$version]") }
         @{ Name = 'malformed heading'; Changelog = $final.Replace($heading, "## [$version] - Jan 1") }
         @{ Name = 'empty notes'; Changelog = $final.Replace('- Added RESPMOD streaming.', '') }
+        @{ Name = 'empty Added bullet'; Changelog = "$added- `t" }
+        @{ Name = 'notes outside Added'; Changelog = "$title$heading`n`n$bullet`n`n### Added" }
+        @{ Name = 'notes in another version'; Changelog = "$added`n## [0.0.9] - 2025-01-01`n`n### Added`n`n$bullet" }
+        @{ Name = 'category in another version'; Changelog = "$title$heading`n`n## [0.0.9] - 2025-01-01`n`n### Added`n`n$bullet" }
+        @{ Name = 'fenced sole category'; Changelog = "$title$heading`n`n~~~markdown`n### Added`n~~~`n`n$bullet" }
+        @{ Name = 'fenced sole bullet'; Changelog = $fencedBullet }
+        @{ Name = 'code-indented sole bullet'; Changelog = "$added    $bullet" }
+        @{ Name = 'tab-indented sole bullet'; Changelog = "$added`t$bullet" }
+        @{ Name = 'mixed-indented sole bullet'; Changelog = "$added `t$bullet" }
+        @{ Name = 'quoted sole bullet'; Changelog = "$added> $bullet" }
+        @{ Name = 'list-nested sole bullet'; Changelog = "$added- `n  $bullet" }
+        @{ Name = 'list item with only a nested ordered list'; Changelog = "$added- 1. Entry" }
+        @{ Name = 'list item with only a nested fence'; Changelog = "$added- ~~~markdown`n  $bullet`n  ~~~" }
+        @{ Name = 'list-nested version'; Changelog = "$title- Example`n  $heading`n  ### Added`n  $bullet" }
+        @{ Name = 'quoted version'; Changelog = "$title> $heading`n> ### Added`n> $bullet" }
+        @{ Name = 'HTML comment wrapping the version'; Changelog = "$title<!--`n`n$heading`n`n### Added`n`n$bullet`n-->" }
+        @{ Name = 'HTML block as a list item'; Changelog = "$added- <!--" }
         @{ Name = 'unpublished notes'; Changelog = $final.Replace('Added RESPMOD streaming.', 'Planned and unpublished.') }
         @{ Name = 'wrong first-release category'; Changelog = $final.Replace('### Added', '### Fixed') }
         @{ Name = 'missing first-release category'; Changelog = $final.Replace('### Added', '') }
@@ -80,16 +106,30 @@ try {
         @{ Name = 'matching substrings are allowed'; Changelog = "$final`n- Supports known lengths and name resolution."; Pass = $true }
         @{ Name = 'pending root install'; Root = $readme.Replace('## Install', '## Install (Pending)') }
         @{ Name = 'coming-soon packed install'; Packed = $readme.Replace('## Install', '## Installation (Coming Soon)') }
+        @{ Name = 'unreleased badge in root README'; Root = "![](https://img.shields.io/badge/Status-Unreleased-yellow)`n`n$readme" }
+        @{ Name = 'unreleased badge in packed README'; Packed = "![](https://img.shields.io/badge/Status-Unreleased-yellow)`n`n$readme" }
+        @{ Name = 'unreleased admonition in root README'; Root = "> [!IMPORTANT]`n> This package is currently under active development.`n`n$readme" }
+        @{ Name = 'unreleased admonition in packed README'; Packed = "> [!IMPORTANT]`n> This package is currently under active development.`n`n$readme" }
         @{ Name = 'prefix version'; Root = $readme.Replace($version, '0.1.01') }
         @{ Name = 'prerelease version'; Packed = $readme.Replace($version, '0.1.0-rc') }
         @{ Name = 'other package'; Packed = $readme.Replace($id, 'Another.Package') }
         @{ Name = 'conflicting install commands'; Root = "$readme`n$($readme.Replace($version, '0.1.1'))" }
     )
+    $notes = "$heading`n`n### Added`n`n$bullet"
+    $cases += @(
+        @{ Name = 'backtick-fenced sole entry'; Changelog = $title + '```markdown' + "`n$notes`n" + '```' }
+        @{ Name = 'tilde-fenced sole entry with indentation and trailing whitespace'; Changelog = "$title   ~~~~ markdown`n$notes`n  ~~~~~ `t" }
+        @{ Name = 'unclosed fence with a short closing delimiter'; Changelog = "$title~~~~`n~~~`n$notes" }
+        @{ Name = 'unclosed fence with a different closing delimiter'; Changelog = "$title~~~`n" + '```' + "`n$notes" }
+        @{ Name = 'unclosed fence with trailing closing text'; Changelog = "$title~~~`n~~~ example`n$notes" }
+        @{ Name = 'tab-indented fence'; Changelog = "$title`t~~~`n`t$heading`n`t### Added`n`t$bullet`n`t~~~" }
+    )
     foreach ($case in $cases) {
         Set-Content -LiteralPath (Join-Path $fixture 'CHANGELOG.md') ($case.Changelog ?? $final)
         Set-Content -LiteralPath (Join-Path $fixture 'README.md') ($case.Root ?? $readme)
         Set-Content -LiteralPath $packageReadme ($case.Packed ?? $readme)
-        Assert-Outcome $case.Name ([bool]$case.Pass) { & $releaseGuard -Tag ($case.Tag ?? "v$version") -Version $version }
+        $caseVersion = $case.Version ?? $version
+        Assert-Outcome $case.Name ([bool]$case.Pass) { & $releaseGuard -Tag ($case.Tag ?? "v$caseVersion") -Version $caseVersion }
     }
 
     $changelog = Join-Path $fixture 'CHANGELOG.md'
@@ -114,6 +154,7 @@ try {
         }
         $validate = Join-Path $testScripts.FullName 'validate.ps1'
         foreach ($case in @(
+                @{ Notes = $fencedBullet; Error = 'The changelog supports only*' }
                 @{ Notes = "$final`n- Support now includes previews."; Error = 'The first release entry must describe*' }
                 @{ Notes = $final; Error = 'A release-equivalent package requires*' })) {
             Set-Content -LiteralPath $changelog $case.Notes

@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using KeelMatrix.IcapResMod;
 
 internal static class TransportChecks
@@ -16,6 +17,7 @@ internal static class TransportChecks
     internal static async Task RunAsync(CancellationToken token)
     {
         await CheckCancellationAsync(token);
+        await CheckIpv6Async(null, token);
 
         using var authority = TlsCertificates.CreateAuthority();
         using var server = TlsCertificates.Issue(authority, server: true, IPAddress.Loopback);
@@ -93,6 +95,8 @@ internal static class TransportChecks
         X509Certificate2 server, CancellationToken token)
     {
         await CheckTlsAsync(server, SslProtocols.Tls12, expectedSuccess: true, token);
+        using var ipv6 = TlsCertificates.Issue(authority, server: true, IPAddress.IPv6Loopback);
+        await CheckIpv6Async(ipv6, token);
         await CheckIssuerAvailabilityAsync(authority, token);
 
         // macOS uses the default platform TLS provider. TLS 1.3 on .NET 10 is client-only
@@ -109,6 +113,56 @@ internal static class TransportChecks
                 expectedCertificateError: nameof(SslPolicyErrors.RemoteCertificateNameMismatch));
             await CheckTlsAsync(server, SslProtocols.Tls12, expectedSuccess: false, token, clientRoot: root);
             await CheckTlsAsync(server, SslProtocols.Tls12, expectedSuccess: true, token, clientRoot: root, client: client);
+        }
+    }
+
+    private static async Task CheckIpv6Async(X509Certificate2? certificate, CancellationToken token)
+    {
+        using var listener = new TcpListener(IPAddress.IPv6Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        const string service = "/one/%2e%2e/adapt%2Fpath?q=%25";
+        string scheme = certificate is null ? "icap" : "icaps";
+        string authority = FormattableString.Invariant($"[::1]:{port}");
+        var client = new IcapResModClient(new Uri(FormattableString.Invariant(
+            $"{scheme}://[0000:0000:0000:0000:0000:0000:0000:0001]:{port}{service}")));
+
+        var options = client.GetServiceOptionsAsync(token);
+        await Task.WhenAll(options, ServeAsync("OPTIONS", 1,
+            "ICAP/1.0 200 OK\r\nMethods: RESPMOD\r\nEncapsulated: null-body=0\r\n\r\n"));
+        using var output = new MemoryStream();
+        var adapt = client.AdaptAsync(new(new("HTTP/1.1", 204, "No Content", IcapHeaders.Empty)),
+            Stream.Null, output, token);
+        await Task.WhenAll(adapt, ServeAsync("RESPMOD", 2,
+            "ICAP/1.0 204 No Content\r\nEncapsulated: null-body=0\r\n\r\n"));
+        if (!(await options).Methods.Contains("RESPMOD") || (await adapt).Outcome != IcapResModOutcome.NoModification)
+            throw new InvalidOperationException("Unexpected IPv6 loopback result.");
+        Console.WriteLine($"Checked {scheme} OPTIONS and RESPMOD with compressed IPv6 wire authority and escaped path and query.");
+
+        async Task ServeAsync(string method, int blocks, string reply)
+        {
+            using var peer = await listener.AcceptTcpClientAsync(token);
+            using var network = peer.GetStream();
+            using var tls = certificate is null ? null : new SslStream(network, leaveInnerStreamOpen: true);
+            if (tls is not null)
+                await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+                {
+                    ServerCertificate = certificate,
+                    EnabledSslProtocols = SslProtocols.Tls12
+                }, token);
+            Stream wire = tls ?? (Stream)network;
+            using var reader = new StreamReader(wire, leaveOpen: true);
+            if (await reader.ReadLineAsync(token) != $"{method} {scheme}://{authority}{service} ICAP/1.0" ||
+                await reader.ReadLineAsync(token) != $"Host: {authority}")
+                throw new IOException("Unexpected IPv6 wire authority or service identifier.");
+            for (int i = 0; i < blocks; i++)
+            {
+                string? line;
+                do { line = await reader.ReadLineAsync(token); } while (line is { Length: > 0 });
+                if (line is null)
+                    throw new EndOfStreamException("Incomplete ICAP request.");
+            }
+            await wire.WriteAsync(Encoding.ASCII.GetBytes(reply), token);
         }
     }
 

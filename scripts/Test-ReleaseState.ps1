@@ -7,47 +7,70 @@ if ($Tag -cnotmatch '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$' -or $Tag -cne 
     throw 'The release tag must be v followed by the evaluated suffix-free package version.'
 }
 
-$content = Get-Content -LiteralPath (Join-Path $repo CHANGELOG.md) -Raw
-$sections = [regex]::Matches($content, '(?m)^ {0,3}##[ \t]+([^\r\n]+)\r?$')
+# The changelog is a flat outline. Match only column-zero ATX headings and
+# single-line prose bullets. Other nonblank lines can introduce Markdown block
+# contexts (fences, HTML, lists, quotes, indented code) and fail closed.
 $firstPublicVersion = '0.1.0'
-$release = $null
-foreach ($section in $sections) {
-    $heading = $section.Groups[1].Value.Trim()
-    $offset = $section.Index + $section.Length
-    $next = $sections | Where-Object Index -gt $section.Index | Select-Object -First 1
-    $end = if ($next) { $next.Index } else { $content.Length }
-    $notes = $content.Substring($offset, $end - $offset)
-    if ($heading -ceq '[Unreleased]' -and [string]::IsNullOrWhiteSpace($notes) -and !$release) { continue }
-    if ($heading -cnotmatch '^\[((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))\] - (\d{4}-\d{2}-\d{2})$') {
-        throw 'Changelog release headings must identify a version and an exact release date.'
+$title = $false
+$entry = ''
+$targetFound = $false
+$targetHasAdded = $false
+$targetHasChange = $false
+foreach ($line in Get-Content -LiteralPath (Join-Path $repo CHANGELOG.md)) {
+    if ($line -cmatch '^[ \t]*$') { continue }
+    if (!$title) {
+        if ($line -cnotmatch '^# Changelog[ \t]*$') { throw 'The changelog must begin with # Changelog.' }
+        $title = $true
+        continue
     }
-    $sectionVersion = $Matches[1]
-    if (!$release -and $sectionVersion -cne $Version -or $release -and $sectionVersion -ceq $Version) {
-        throw 'The changelog must have one topmost dated entry for the tagged version.'
+    if (!$entry -and $line -cmatch '^##[ \t]+\[Unreleased\][ \t]*$') {
+        $entry = 'Unreleased'
+        continue
     }
-    if ($sectionVersion -cne $Version) { continue }
+    if ($line -cmatch '^##[ \t]+\[((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))\] - (\d{4}-\d{2}-\d{2})[ \t]*$') {
+        $entry = $Matches[1]
+        if ((!$targetFound -and $entry -cne $Version) -or ($targetFound -and $entry -ceq $Version)) {
+            throw 'The changelog must have one topmost dated entry for the tagged version.'
+        }
+        if (!$targetFound) {
+            $date = [datetime]::MinValue
+            if (![datetime]::TryParseExact($Matches[2], 'yyyy-MM-dd', [cultureinfo]::InvariantCulture,
+                    [Globalization.DateTimeStyles]::None, [ref] $date) -or $date -gt [datetime]::UtcNow.Date) {
+                throw 'The changelog release date must be a valid date on or before today.'
+            }
+            $targetFound = $true
+        }
+        continue
+    }
+    if (!$targetFound) { throw 'Only an empty Unreleased section may precede the dated target release.' }
 
-    $date = [datetime]::MinValue
-    if (![datetime]::TryParseExact($Matches[2], 'yyyy-MM-dd', [cultureinfo]::InvariantCulture,
-            [Globalization.DateTimeStyles]::None, [ref] $date) -or $date -gt [datetime]::UtcNow.Date) {
-        throw 'The changelog release date must be a valid date on or before today.'
+    $isCategory = $line -cmatch '^###[ \t]+([A-Za-z]+(?: [A-Za-z]+)*)(?:[ \t]+#+)?[ \t]*$'
+    $category = if ($isCategory) { $Matches[1] }
+    # A prose bullet begins with a letter or number. A nested ordered-list marker
+    # also begins with a number, so exclude it explicitly.
+    $isChange = $line -cmatch '^[-*] (?![0-9]{1,9}[.)](?:[ \t]|$))[\p{L}\p{N}]'
+    if (!$isCategory -and !$isChange) {
+        throw 'The changelog supports only unindented release headings, category headings and single-line prose bullets.'
     }
-    if ($notes -notmatch '(?m)^\s*[-*] \S' -or
-        $notes -match '(?im)^\s*[-*] (?:planned|pending|to do)\b|\b(?:TBD|unreleased|unpublished|coming soon)\b|\b(?:release|publication) (?:is )?(?:pending|planned)\b|\bplanned for (?:the )?(?:first )?release\b|\bnot yet (?:been )?(?:published|released)\b') {
+    if ($entry -cne $Version) { continue }
+
+    if ($line -match '^[-*] (?:planned|pending|to do)\b|\b(?:TBD|unreleased|unpublished|coming soon)\b|\b(?:release|publication) (?:is )?(?:pending|planned)\b|\bplanned for (?:the )?(?:first )?release\b|\bnot yet (?:been )?(?:published|released)\b') {
         throw 'The release entry must contain finalized change notes.'
     }
-    if ($sectionVersion -ceq $firstPublicVersion) {
-        $added = [regex]::Match($notes, '\A(?:[ \t]*\r?\n)* {0,3}###[ \t]+Added(?:[ \t]+#+)?[ \t]*\r?\n')
-        if (!$added.Success -or $notes.Substring($added.Length) -match '(?im)^ {0,3}(?:#{1,6}(?:[ \t]|\r?$)|<h[1-6](?:\s|>)|[^\s\r\n][^\r\n]*\r?\n {0,3}(?:=+|-+)[ \t]*\r?$)') {
+    if ($Version -ceq $firstPublicVersion) {
+        if (($isCategory -and ($targetHasAdded -or $category -cne 'Added')) -or
+            ($isChange -and !$targetHasAdded)) {
             throw 'The first release entry must contain only one Added section.'
         }
-        if ($notes -match '(?i)\b(?:now|no\s+longer|previously|formerly|used\s+to|fixed|fixes|corrected|resolved|addressed|this\s+removes|changed\s+from)\b') {
+        if ($isCategory) { $targetHasAdded = $true }
+        if ($line -match '\b(?:now|no\s+longer|previously|formerly|used\s+to|fixed|fixes|corrected|resolved|addressed|this\s+removes|changed\s+from)\b') {
             throw 'The first release entry must describe the initial product without remediation history.'
         }
     }
-    $release = $section
+    if ($isChange) { $targetHasChange = $true }
 }
-if (!$release) { throw 'The changelog must identify the dated target release.' }
+if (!$targetFound) { throw 'The changelog must identify the dated target release.' }
+if (!$targetHasChange) { throw 'The dated target release must contain a change bullet.' }
 
 foreach ($path in 'README.md', 'src/KeelMatrix.IcapResMod/README.md') {
     & "$PSScriptRoot/Test-ReadmeInstall.ps1" -Readme (Get-Content -LiteralPath (Join-Path $repo $path) -Raw) -Version $Version -Finalized

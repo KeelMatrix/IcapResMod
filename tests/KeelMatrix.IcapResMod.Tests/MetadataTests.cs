@@ -104,7 +104,7 @@ public sealed class MetadataTests
     [InlineData("icap://ａｂ\u3002example", "icap://ab.example", "/?search=")]
     [InlineData("icap://127.0.0.1", "icap://127.0.0.1", "/?search=")]
     [InlineData("icap://[0000:0000:0000:0000:0000:0000:0000:0001]", "icap://[::1]", "/?search=")]
-    [InlineData("icap://[fe80:0:0:0:0:0:0:1%25link]", "icap://[fe80::1%25link]", "/?search=")]
+    [InlineData("icap://[::1]:001344", "icap://[::1]:1344", "/%2e/x%2fy?search=")]
     [InlineData("icaps://[2001:0db8:0:0:0:0:0:0001]:443", "icaps://[2001:db8::1]:443", "/?search=")]
     public async Task EndpointRequestLinesAndBlocksUseTheCompleteEncodedAuthority(string input, string normalized, string path)
     {
@@ -121,17 +121,23 @@ public sealed class MetadataTests
         var canceled = new CancellationToken(canceled: true);
         var endpoint = new Endpoint(uri, settings.Limits);
         string authority = normalized[(normalized.IndexOf("://", StringComparison.Ordinal) + 3)..];
-        var request = IcapResModRequest.ForBinaryContent(0);
+        if (authority.StartsWith('['))
+            Assert.Equal(authority[1..authority.IndexOf(']')], endpoint.Host);
+        var request = new IcapResModRequest(new("HTTP/1.1", 204, "No Content", IcapHeaders.Empty));
+        const string response = "HTTP/1.1 204 No Content\r\n\r\n";
         using var output = new MemoryStream();
         foreach (bool optionsExchange in new[] { true, false })
         {
             byte[] encoded = optionsExchange ? RequestFraming.Options(endpoint, settings.Limits) :
                 RequestFraming.Adapt(endpoint, request, settings).Icap;
             string method = optionsExchange ? "OPTIONS" : "RESPMOD";
-            Assert.StartsWith($"{method} {target} ICAP/1.0\r\nHost: {authority}\r\n", Encoding.ASCII.GetString(encoded));
+            string layout = optionsExchange ? "null-body=0" : FormattableString.Invariant($"res-hdr=0, null-body={response.Length}");
+            string allow = optionsExchange ? "" : "Allow: 204\r\n";
+            string expected = $"{method} {target} ICAP/1.0\r\nHost: {authority}\r\nEncapsulated: {layout}\r\n{allow}\r\n";
+            Assert.Equal(expected, Encoding.ASCII.GetString(encoded));
 
-            var exactBlock = new IcapResModClient(uri, new() { Limits = new() { MaxLineBytes = limit, MaxIcapHeaderBytes = encoded.Length } });
-            var shortBlock = new IcapResModClient(uri, new() { Limits = new() { MaxLineBytes = limit, MaxIcapHeaderBytes = encoded.Length - 1 } });
+            var exactBlock = new IcapResModClient(uri, new() { Limits = new() { MaxLineBytes = limit, MaxIcapHeaderBytes = expected.Length } });
+            var shortBlock = new IcapResModClient(uri, new() { Limits = new() { MaxLineBytes = limit, MaxIcapHeaderBytes = expected.Length - 1 } });
             await Assert.ThrowsAsync<IcapExchangeCanceledException>(() => ExchangeAsync(exactBlock));
             await Assert.ThrowsAsync<ArgumentException>(async () => await ExchangeAsync(shortBlock));
 
@@ -141,16 +147,47 @@ public sealed class MetadataTests
     }
 
     [Theory]
+    [InlineData("%12")]
+    [InlineData("%2512")]
+    [InlineData("%0")]
+    [InlineData("%eth0")]
+    [InlineData("%25eth0")]
+    [InlineData("%25%31")]
+    [InlineData("%12%34")]
+    [InlineData("%")]
+    [InlineData("%25")]
+    [InlineData("%ZZ")]
+    [InlineData("%12?if")]
+    [InlineData("%test/64")]
+    public void ScopedIpv6IsInvalidAtTheSharedIntake(string zone)
+    {
+        foreach (string scheme in new[] { "icap", "icaps" })
+        {
+            var uri = new Uri($"{scheme}://[fe80::1{zone}]:1344/%2e/adapt?q=%25");
+            var error = Assert.Throws<ArgumentException>("endpoint", () => new IcapResModClient(uri));
+            Assert.Contains("zone identifiers", error.Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData("icap")]
+    [InlineData("icaps")]
+    public void MalformedIdnIsAnInvalidEndpointArgument(string scheme)
+    {
+        // The fullwidth slash is accepted by Uri but normalizes to a host delimiter.
+        var uri = new Uri($"{scheme}://a\uff0fb.example:1344/adapt");
+        Assert.Throws<ArgumentException>("endpoint", () => new IcapResModClient(uri));
+    }
+
+    [Theory]
     [InlineData("abcdefghijklmnopqrstuvwxyz.example", ":001344")]
     [InlineData("bücher.example", "")]
-    [InlineData("scope", ":443")]
     public void OversizedAuthoritiesAreRejectedWithoutProportionalCopies(string label, string port)
     {
         static string Service(string label, string port, int count)
         {
             string repeated = string.Join('.', Enumerable.Repeat(label, count));
-            return label == "scope" ? $"icap://[fe80::1%25{repeated}]{port}/path?q=value" :
-                $"icap://{repeated}{port}/path?q=value";
+            return $"icap://{repeated}{port}/path?q=value";
         }
 
         var small = new Uri(Service(label, port, 32));
@@ -168,6 +205,17 @@ public sealed class MetadataTests
             Assert.Contains("configured byte limits", error.Message, StringComparison.Ordinal);
             return bytes;
         }
+    }
+
+    [Fact]
+    public void OversizedScopeIsRejectedWithoutCopyingIt()
+    {
+        var uri = new Uri("icaps://[fe80::1%25" + new string('a', 40_000) + "]:443/adapt");
+        _ = new IcapResModClient(new Uri("icaps://[::1]:443/adapt"));
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var error = Assert.Throws<ArgumentException>("endpoint", () => new IcapResModClient(uri));
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 8 * 1024);
+        Assert.Contains("zone identifiers", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]

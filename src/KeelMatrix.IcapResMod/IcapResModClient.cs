@@ -15,6 +15,10 @@ public sealed partial class IcapResModClient
     private readonly Func<TcpClient> createTcpClient;
 
     /// <summary>Validates the endpoint and options without connecting.</summary>
+    /// <param name="endpoint">A trusted absolute ICAP or ICAPS service URI. IPv6 literals must omit zone identifiers.</param>
+    /// <param name="options">Client settings. Pass <see langword="null"/> to use defaults.</param>
+    /// <exception cref="ArgumentException">The endpoint or settings are invalid, including malformed internationalized hostnames,
+    /// IPv6 zone identifiers in raw or escaped form, and endpoints that exceed configured request line limits.</exception>
     public IcapResModClient(Uri endpoint, IcapResModClientOptions? options = null)
         : this(endpoint, options, AdaptationTelemetry.Completed)
     {

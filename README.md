@@ -33,7 +33,7 @@ if (result.Outcome == IcapResModOutcome.Modified)
 }
 ```
 
-Supply the endpoint from trusted application configuration and provide two distinct streams. For example, `icaps://icap.example.net:11344/response-adaptation` selects a TLS service at an explicitly configured port. For a response carrying a body, a known content length starts at the current input position. HEAD, HTTP 204, HTTP 205 and HTTP 304 use header-only framing.
+Supply the endpoint from trusted application configuration and provide two distinct streams. For example, `icaps://icap.example.net:11344/response-adaptation` selects a TLS service at an explicitly configured port. Use IPv6 literals without zone identifiers. For a response carrying a body, a known content length starts at the current input position. HEAD, HTTP 204, HTTP 205 and HTTP 304 use header-only framing.
 
 For ICAPS, configure trusted roots locally and have the service send its intermediates. TLS certificate validation uses the platform trust store and disables issuer downloads and online revocation checks.
 

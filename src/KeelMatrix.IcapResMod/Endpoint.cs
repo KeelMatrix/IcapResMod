@@ -27,6 +27,16 @@ internal sealed class Endpoint
             authority[^1] == ':')
             throw Invalid();
 
+        if (authority[0] == '[')
+        {
+            // Uri.IdnHost retains the zone, including any escapes. Reject it in the
+            // original authority before Uri normalizes the host or copies the zone.
+            if (authority.Contains('%'))
+                throw new ArgumentException("IPv6 zone identifiers are unsupported.", nameof(endpoint));
+            if (!authority.Contains(']'))
+                throw Invalid();
+        }
+
         UriHostNameType hostType = endpoint.HostNameType;
         if (hostType is not (UriHostNameType.Dns or UriHostNameType.IPv4 or UriHostNameType.IPv6))
             throw Invalid();
@@ -47,14 +57,7 @@ internal sealed class Endpoint
         if (hostBudget <= 0)
             throw Limit();
 
-        if (ipv6)
-        {
-            // IPv6 address text can compress. The scope suffix is copied by Uri without compression.
-            int scopeStart = authority.IndexOf('%');
-            if (scopeStart >= 0 && authority.IndexOf(']') - scopeStart >= hostBudget)
-                throw Limit();
-        }
-        else if (hostType == UriHostNameType.Dns)
+        if (hostType == UriHostNameType.Dns)
         {
             int colon = authority.IndexOf(':');
             RequireDnsHostRoom(colon < 0 ? authority : authority[..colon], hostBudget);
@@ -62,7 +65,14 @@ internal sealed class Endpoint
         ValidatePath(path);
 
         // IdnHost can expand IDN labels. All remaining target components are already ASCII.
-        Host = endpoint.IdnHost;
+        try
+        {
+            Host = endpoint.IdnHost;
+        }
+        catch (UriFormatException)
+        {
+            throw Invalid();
+        }
         if (!Ascii.IsValid(Host))
             throw Invalid();
         if (Host.Length > hostBudget)

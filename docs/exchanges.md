@@ -2,6 +2,8 @@
 
 Configure a trusted absolute `icap://` or `icaps://` service URI. Plain ICAP defaults to port 1344. The line limit applies to the full encoded request line, including the normalized authority and original escaped service path and query. The ICAP header block limit also includes the fields and terminating CRLF.
 
+Use DNS names, IPv4 addresses or unscoped IPv6 literals such as `icap://[::1]/adapt`. Internationalized DNS names use their ASCII form in DNS, TLS identity and ICAP metadata. IPv6 literals use brackets in the ICAP request target and `Host` field. The constructor throws `ArgumentException` for invalid endpoint configuration, including malformed internationalized hostnames and IPv6 zone identifiers in any raw or URI-escaped form. This check happens before DNS, TCP, TLS or caller-stream I/O.
+
 ICAPS needs an explicit port and permits TLS 1.2 or TLS 1.3 as supported by the platform. The platform validates the certificate chain, validity dates and hostname. Configure enterprise roots in the platform trust store. The service should supply its intermediates. The platform can also use issuers available locally. TLS disables issuer downloads and online revocation checks.
 
 For mTLS, set `ClientCertificate` to a caller-owned `X509Certificate2` with its private key. Make any client intermediates available locally. The client identity and available intermediates must remain valid through the configured handshake window. Use client authentication in the initial handshake. TLS 1.2 renegotiation is disabled.

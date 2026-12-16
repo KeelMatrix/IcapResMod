@@ -80,7 +80,11 @@ public sealed class LimitTests
     [InlineData("icap://u@host/path")]
     [InlineData("icap://host/first#fragment")]
     [InlineData("icap://host/first%0d%0A")]
+    [InlineData("icap://[::1/64]:1344/path")]
+    [InlineData("icap://[::1]:0/path")]
+    [InlineData("icap://[::1]:/path")]
     [InlineData("icaps://host/path")]
+    [InlineData("icaps://[::1]/path")]
     [InlineData("http://host/path")]
     public void InvalidEndpointFailsDuringConstruction(string uri) =>
         Assert.Throws<ArgumentException>(() => new IcapResModClient(new Uri(uri)));
