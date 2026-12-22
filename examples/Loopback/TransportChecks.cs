@@ -1,9 +1,7 @@
-using System.ComponentModel;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
-using System.Runtime.InteropServices;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -26,7 +24,7 @@ internal static class TransportChecks
             return;
 
         using var root = X509CertificateLoader.LoadCertificate(authority.Export(X509ContentType.Cert));
-        await WithTemporaryTrustAsync(root, () => CheckTrustedAsync(root, authority, server, token), token);
+        await WithTemporaryTrustAsync(root, server, () => CheckTrustedAsync(root, authority, server, token), token);
 
         Console.WriteLine("Checking that the synthetic peer is rejected after removing the test CA.");
         await CheckTlsAsync(server, SslProtocols.Tls12, expectedSuccess: false, token);
@@ -40,12 +38,34 @@ internal static class TransportChecks
         using var authority = TlsCertificates.CreateAuthority();
         using var server = TlsCertificates.Issue(authority, server: true, IPAddress.Loopback);
         using var root = X509CertificateLoader.LoadCertificate(authority.Export(X509ContentType.Cert));
-        await WithTemporaryTrustAsync(root, () => CheckTlsAsync(server, SslProtocols.Tls13, expectedSuccess: true, token), token);
+        await CheckTlsAsync(server, SslProtocols.Tls13, expectedSuccess: false, token);
+
+        // Exercise exceptional cleanup with the same root lifetime as the successful TLS 1.2 case.
+        var failure = new InvalidOperationException("Simulated failure after the trusted TLS 1.3 exchange.");
+        try
+        {
+            await WithTemporaryTrustAsync(root, server, async () =>
+            {
+                await CheckTlsAsync(server, SslProtocols.Tls13, expectedSuccess: true, token);
+                throw failure;
+            }, token);
+            throw new InvalidOperationException("The trust fixture swallowed the test failure.");
+        }
+        catch (InvalidOperationException ex) when (ReferenceEquals(ex, failure))
+        {
+            Console.WriteLine("Checking rejection after exceptional cleanup of the Windows test root.");
+        }
+        await CheckTlsAsync(server, SslProtocols.Tls13, expectedSuccess: false, token);
     }
 
-    private static async Task WithTemporaryTrustAsync(X509Certificate2 root, Func<Task> check, CancellationToken token)
+    private static async Task WithTemporaryTrustAsync(X509Certificate2 root, X509Certificate2 server,
+        Func<Task> check, CancellationToken token)
     {
-        if (OperatingSystem.IsMacOS())
+        if (OperatingSystem.IsWindows())
+        {
+            await WindowsTestTrust.WithRootAsync(root, server, check);
+        }
+        else if (OperatingSystem.IsMacOS())
         {
             // .NET also builds a basic X.509 chain on macOS. Install the root without a policy filter.
             // Delete the exact certificate by hash to avoid an interactive trust-settings removal.
@@ -59,12 +79,9 @@ internal static class TransportChecks
         }
         else
         {
-            // The Windows per-user store can open a native confirmation dialog. The disposable
-            // Windows runner has administrator access to its machine store.
-            StoreLocation location = OperatingSystem.IsWindows() ? StoreLocation.LocalMachine : StoreLocation.CurrentUser;
-            using var trust = new X509Store(StoreName.Root, location);
+            using var trust = new X509Store(StoreName.Root, StoreLocation.CurrentUser);
             trust.Open(OpenFlags.ReadWrite);
-            Console.WriteLine($"Installing the synthetic CA in the {location} root store.");
+            Console.WriteLine("Installing the synthetic CA in the CurrentUser root store.");
             trust.Add(root);
             try { await check(); }
             finally { trust.Remove(root); }
@@ -97,6 +114,16 @@ internal static class TransportChecks
         await CheckTlsAsync(server, SslProtocols.Tls12, expectedSuccess: true, token);
         using var ipv6 = TlsCertificates.Issue(authority, server: true, IPAddress.IPv6Loopback);
         await CheckIpv6Async(ipv6, token);
+        if (OperatingSystem.IsWindows())
+        {
+            // The trusted ::1 identity must fail on the IPv4 listener. A matching IP alone is insufficient too.
+            await CheckTlsAsync(ipv6, SslProtocols.Tls12, expectedSuccess: false, token,
+                expectedCertificateError: nameof(SslPolicyErrors.RemoteCertificateNameMismatch));
+            using var unrelated = TlsCertificates.CreateAuthority();
+            using var otherServer = TlsCertificates.Issue(unrelated, server: true, IPAddress.Loopback);
+            Console.WriteLine("Checking rejection of an IPv4 peer issued by an unrelated CA.");
+            await CheckTlsAsync(otherServer, SslProtocols.Tls12, expectedSuccess: false, token);
+        }
         await CheckIssuerAvailabilityAsync(authority, token);
 
         // macOS uses the default platform TLS provider. TLS 1.3 on .NET 10 is client-only
@@ -187,23 +214,29 @@ internal static class TransportChecks
         {
             using var store = new X509Store(StoreName.CertificateAuthority, StoreLocation.CurrentUser);
             store.Open(OpenFlags.ReadWrite);
-            store.Add(publicIntermediate);
             try
             {
-                // The preceding partial chain can be cached even after the issuer is in the user store.
-                if (OperatingSystem.IsWindows() && !CertResyncCertificateChainEngine(IntPtr.Zero))
-                    throw new Win32Exception(Marshal.GetLastPInvokeError(), "Could not refresh the Windows current-user chain engine.");
+                store.Add(publicIntermediate);
+                if (OperatingSystem.IsWindows())
+                    WindowsTestTrust.Refresh();
                 using var chain = new X509Chain();
                 chain.ChainPolicy.DisableCertificateDownloads = true;
                 chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
-                if (!chain.Build(leaf))
+                if (!chain.Build(leaf) || chain.ChainElements.Count != 3 ||
+                    !chain.ChainElements[1].Certificate.RawDataMemory.Span.SequenceEqual(publicIntermediate.RawDataMemory.Span) ||
+                    !chain.ChainElements[2].Certificate.RawDataMemory.Span.SequenceEqual(authority.RawDataMemory.Span))
                     throw new InvalidOperationException($"The TLS fixture could not use the issuer in {store.Location}/{store.Name}. " +
                         $"Chain elements: {chain.ChainElements.Count}. Status: {string.Join(", ", chain.ChainStatus.Select(status => status.Status))}.");
                 await CheckTlsAsync(leaf, SslProtocols.Tls12, expectedSuccess: true, token, serverContext: leafOnly);
                 CheckNoIssuerConnection("local intermediate");
                 Console.WriteLine($"Checked TLS with an intermediate in {store.Location}/{store.Name}.");
             }
-            finally { store.Remove(publicIntermediate); }
+            finally
+            {
+                store.Remove(publicIntermediate);
+                if (OperatingSystem.IsWindows())
+                    WindowsTestTrust.Refresh();
+            }
         }
 
         using var suppliedIntermediate = TlsCertificates.IssueIntermediate(authority);
@@ -222,16 +255,7 @@ internal static class TransportChecks
         finally
         {
             if (OperatingSystem.IsWindows())
-            {
-                // Schannel's certificate context can populate either intermediate store.
-                foreach (var location in new[] { StoreLocation.LocalMachine, StoreLocation.CurrentUser })
-                {
-                    using var store = new X509Store(StoreName.CertificateAuthority, location);
-                    store.Open(OpenFlags.ReadWrite | OpenFlags.OpenExistingOnly);
-                    store.Remove(publicSuppliedIntermediate);
-                    store.Remove(authority);
-                }
-            }
+                WindowsTestTrust.RemoveCachedIssuer(publicSuppliedIntermediate);
         }
         Console.WriteLine("Checked TLS issuer availability with a fresh missing chain and a complete chain, without issuer connections.");
 
@@ -241,11 +265,6 @@ internal static class TransportChecks
                 throw new InvalidOperationException($"TLS opened an unexpected issuer connection in the {issuerCase} case.");
         }
     }
-
-    [DllImport("crypt32.dll", ExactSpelling = true, SetLastError = true)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CertResyncCertificateChainEngine(IntPtr chainEngine);
 
     private static async Task CheckTlsAsync(X509Certificate2 certificate, SslProtocols protocol,
         bool expectedSuccess, CancellationToken token, X509Certificate2? clientRoot = null,
