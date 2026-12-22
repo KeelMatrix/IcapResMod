@@ -10,6 +10,12 @@ pwsh -NoProfile -File scripts/validate.ps1
 
 The validation restores locked dependencies with auditing, builds Release, checks code formatting, tests synthetic ICAP exchanges, packs both intended archives, and checks their exact contents and source commit. It tests the release guards and runs the package-backed loopback example. The isolated package consumer uses the new package and the public Telemetry dependency. To test the consumer on .NET 11, install a serviced .NET 11 SDK and pass `-ConsumerFramework net11.0`.
 
+### Package catalog metadata
+
+The package check compares the evaluated Release project and both packed `.nuspec` files with the root [catalog manifest](../keelmatrix.website.json). Keep one schema 1 entry for `KeelMatrix.IcapResMod` with visibility `public-product` and role `primary`. Both project and repository URLs must be `https://github.com/KeelMatrix/IcapResMod`.
+
+Include `keelmatrix-public-product` and `keelmatrix-primary` exactly once each in `PackageTags`. Other search terms can appear in any order. Separate tags with semicolons or whitespace. The check rejects conflicting classifications, mixed-case catalog tags and duplicate or extra manifest fields before the consumer runs.
+
 ## Run the package example
 
 Install PowerShell 7 and .NET SDK 10.0.404 to build the solution. The isolated consumer uses the newest installed stable SDK for the requested .NET 10 or .NET 11 target. Install a serviced .NET 11 SDK for the .NET 11 consumer. From the repository root before the release icon is available:

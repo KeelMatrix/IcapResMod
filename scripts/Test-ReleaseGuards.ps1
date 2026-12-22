@@ -232,7 +232,7 @@ try {
     }
 
     $guard = Join-Path $PSScriptRoot 'Test-Package.ps1'
-    $pair = New-Item -ItemType Directory -Path (Join-Path $fixture 'pair')
+    $pair = New-Item -ItemType Directory -Path (Join-Path $fixture 'artifacts/pre-icon') -Force
     $symbolFile = "$id.$PackageVersion.snupkg"
     Copy-Item -LiteralPath (Join-Path $feed "$id.$PackageVersion.nupkg"),
         (Join-Path $feed $symbolFile) -Destination $pair.FullName
@@ -241,19 +241,86 @@ try {
         & $guard -PackageDirectory $pair.FullName -Version $PackageVersion -PreIcon:$PreIcon -Finalized:$Finalized
     }
 
+    # Vary each record independently. Exercise the same catalog check in both
+    # packaging modes without changing any files in the source tree.
+    $repo = Split-Path $PSScriptRoot
+    $catalog = Join-Path $PSScriptRoot 'Test-PackageCatalog.ps1'
+    $manifestPath = Join-Path $fixture 'keelmatrix.website.json'
+    $manifest = [IO.File]::ReadAllText((Join-Path $repo 'keelmatrix.website.json'))
+    $url = 'https://github.com/KeelMatrix/IcapResMod'
+    $tags = 'keelmatrix-public-product;keelmatrix-primary'
+    $record = "<metadata><id>$id</id><projectUrl>$url</projectUrl><repository type='git' url='$url'/><tags>$tags</tags></metadata>"
+    foreach ($case in (& "$PSScriptRoot/Get-CatalogTestCases.ps1")) {
+        $project = @{ PackageId = $id; PackageProjectUrl = $url; RepositoryUrl = $url; RepositoryType = 'git'; PackageTags = $tags }
+        $package = ([xml]$record).metadata
+        $symbols = ([xml]$record).metadata
+        [IO.File]::WriteAllText($manifestPath, ($case.Manifest ?? $manifest))
+        if ($case.Source -eq 'project') {
+            $project[$case.Property] = $case.Value
+        }
+        if ($case.Source -in 'package', 'symbols') {
+            $metadata = if ($case.Source -eq 'package') { $package } else { $symbols }
+            switch ($case.Property) {
+                'PackageId' { $metadata.id = $case.Value }
+                'PackageProjectUrl' { $metadata.projectUrl = $case.Value }
+                'RepositoryUrl' { $metadata.repository.url = $case.Value }
+                'RepositoryType' { $metadata.repository.type = $case.Value }
+                'PackageTags' { $metadata.tags = $case.Value }
+            }
+        }
+        Assert-Outcome "catalog $($case.Name)" ([bool]$case.Pass) {
+            & $catalog -Id $id -ManifestPath $manifestPath -Project $project -Package $package -Symbols $symbols
+        } $case.Error
+    }
+
     if ($PreIcon) {
         # Exercise the actual archive inspector with matching project and
         # archived README bytes. Read provenance from the original Git metadata.
-        $repo = Split-Path $PSScriptRoot
         $gitDir = git -C $repo rev-parse --absolute-git-dir
         if ($LASTEXITCODE -ne 0) { throw 'Could not locate the package source Git metadata.' }
         Set-Content -LiteralPath (Join-Path $fixture '.git') "gitdir: $gitDir"
         Copy-Item -LiteralPath (Join-Path $repo 'Directory.Packages.props'),
+            (Join-Path $repo 'Directory.Build.props'), (Join-Path $repo 'global.json'),
             (Join-Path $repo 'keelmatrix.website.json') -Destination $fixture
-        Copy-Item -LiteralPath $guard -Destination $testScripts.FullName
+        Copy-Item -LiteralPath (Join-Path $repo "src/$id/$id.csproj"), (Join-Path $repo "src/$id/README.md") `
+            -Destination (Split-Path $packageReadme)
+        Copy-Item -LiteralPath $guard, $catalog, (Join-Path $PSScriptRoot 'Pack-Checked.ps1') -Destination $testScripts.FullName
         $fixtureGuard = Join-Path $testScripts.FullName 'Test-Package.ps1'
         $packageFile = "$id.$PackageVersion.nupkg"
         $packagePath = Join-Path $pair.FullName $packageFile
+        # Reuse the actual pack output, then verify that packaging propagates
+        # errors from the manifest, evaluated project and archived metadata.
+        $checkPack = {
+            function dotnet {
+                if ($args[0] -ceq 'pack') { return }
+                & (Get-Command dotnet -CommandType Application | Select-Object -First 1) @args
+            }
+            & (Join-Path $testScripts.FullName 'Pack-Checked.ps1') -Version $PackageVersion -PreIcon
+        }
+        Set-Content -LiteralPath $manifestPath @'
+{"schemaVersion":1,"packages":{"KeelMatrix.IcapResMod":{"visibility":"public-product","role":"component","role":"primary"}}}
+'@
+        Assert-Outcome 'pack rejects duplicate manifest fields' $false $checkPack 'Invalid keelmatrix.website.json.*'
+        [IO.File]::WriteAllText($manifestPath, $manifest)
+
+        $targets = Join-Path $fixture 'Directory.Build.targets'
+        Set-Content -LiteralPath $targets @'
+<Project>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <PackageTags>$(PackageTags);keelmatrix-internal-package</PackageTags>
+  </PropertyGroup>
+</Project>
+'@
+        Assert-Outcome 'pack rejects conflicting Release project tags' $false $checkPack 'Invalid catalog tags in project.*'
+        Remove-Item -LiteralPath $targets
+
+        Edit-ZipEntry $packagePath "$id.nuspec" {
+            param([byte[]] $Bytes)
+            $text = [Text.Encoding]::UTF8.GetString($Bytes)
+            [Text.Encoding]::UTF8.GetBytes($text.Replace('</tags>', ' keelmatrix-component</tags>'))
+        }
+        Assert-Outcome 'pack rejects conflicting catalog tags' $false $checkPack 'Invalid catalog tags in package.*'
+
         foreach ($case in $readmeCases) {
             Copy-Item -LiteralPath (Join-Path $feed $packageFile) -Destination $packagePath -Force
             $fixtureReadme = $case.Readme.Replace($version, $PackageVersion)

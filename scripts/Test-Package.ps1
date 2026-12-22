@@ -9,6 +9,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
 $id = 'KeelMatrix.IcapResMod'
+$PackageDirectory = (Resolve-Path -LiteralPath $PackageDirectory).Path
 $package = Join-Path $PackageDirectory "$id.$Version.nupkg"
 $symbols = Join-Path $PackageDirectory "$id.$Version.snupkg"
 $expectedFiles = @("$id.$Version.nupkg", "$id.$Version.snupkg")
@@ -47,23 +48,14 @@ try {
 
     [xml] $nuspec = Read-ArchiveEntry $archive "$id.nuspec"
     $metadata = $nuspec.package.metadata
-    $url = 'https://github.com/KeelMatrix/IcapResMod'
     $sha = git -C $repo rev-parse HEAD
     if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the source commit.' }
-    if ($metadata.id -cne $id -or $metadata.version -cne $Version -or
+    if ($metadata.version -cne $Version -or
         $metadata.authors -cne 'KeelMatrix' -or $metadata.license.type -cne 'expression' -or
         $metadata.license.'#text' -cne 'MIT' -or $metadata.readme -cne 'README.md' -or
-        $metadata.projectUrl -cne $url -or $metadata.repository.url -cne $url -or
-        $metadata.repository.type -cne 'git' -or $metadata.repository.commit -cne $sha -or
+        $metadata.repository.commit -cne $sha -or
         ($metadata.packageTypes -and $metadata.packageTypes.packageType.name -cne 'Dependency')) {
         throw 'The nuspec identity, source provenance or license does not match the project.'
-    }
-    $manifest = Get-Content (Join-Path $repo 'keelmatrix.website.json') -Raw | ConvertFrom-Json -AsHashtable
-    $tags = $metadata.tags -split '[;\s]+'
-    if ($manifest.schemaVersion -ne 1 -or $manifest.packages.Count -ne 1 -or
-        $manifest.packages[$id].visibility -cne 'public-product' -or $manifest.packages[$id].role -cne 'primary' -or
-        $tags -cnotcontains 'keelmatrix-public-product' -or $tags -cnotcontains 'keelmatrix-primary') {
-        throw 'Package classification and nuspec tags disagree.'
     }
 
     [xml] $centralVersions = Get-Content -LiteralPath (Join-Path $repo 'Directory.Packages.props') -Raw
@@ -84,7 +76,7 @@ try {
     $readme = Read-ArchiveEntry $archive 'README.md'
     $sourceReadme = Get-Content (Join-Path $repo "src/$id/README.md") -Raw
     if ($readme -cne $sourceReadme) { throw 'The package must contain the exact project README.' }
-    & "$PSScriptRoot/Test-ReadmeInstall.ps1" -Readme $readme -PackageId $metadata.id -Version $Version -Finalized:$Finalized
+    & "$PSScriptRoot/Test-ReadmeInstall.ps1" -Readme $readme -PackageId $id -Version $Version -Finalized:$Finalized
 
     $dll = $archive.GetEntry("lib/net8.0/$id.dll").Open()
     $assemblyBytes = [IO.MemoryStream]::new()
@@ -150,8 +142,15 @@ try {
     Assert-Entries $archive ($common + @("lib/net8.0/$id.pdb"))
     [xml] $symbolNuspec = Read-ArchiveEntry $archive "$id.nuspec"
     $symbolMetadata = $symbolNuspec.package.metadata
-    if ($symbolMetadata.id -cne $id -or $symbolMetadata.version -cne $Version -or
-        $symbolMetadata.repository.url -cne $url -or $symbolMetadata.repository.type -cne 'git' -or
+
+    $project = Join-Path $repo "src/$id/$id.csproj"
+    $properties = dotnet msbuild $project -nologo '-p:Configuration=Release' `
+        '-getProperty:PackageId,PackageProjectUrl,RepositoryUrl,RepositoryType,PackageTags'
+    if ($LASTEXITCODE -ne 0) { throw 'Could not evaluate the Release project metadata.' }
+    & "$PSScriptRoot/Test-PackageCatalog.ps1" -Id $id -ManifestPath (Join-Path $repo 'keelmatrix.website.json') `
+        -Project ($properties | ConvertFrom-Json).Properties -Package $metadata -Symbols $symbolMetadata
+
+    if ($symbolMetadata.version -cne $Version -or
         $symbolMetadata.repository.commit -cne $sha -or
         @($symbolMetadata.packageTypes.packageType).Count -ne 1 -or
         $symbolMetadata.packageTypes.packageType.name -cne 'SymbolsPackage') {
